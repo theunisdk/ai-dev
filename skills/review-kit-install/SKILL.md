@@ -31,10 +31,11 @@ the public GitHub repo is the fallback and always works.
    ```
    A line reading exactly `CodeRabbit: none`, on its own, in the root
    `AGENTS.md` or `CLAUDE.md` means it already opted out. With no sign either
-   way, or signs both ways, ask the user. A repo without CodeRabbit adds `--no-coderabbit` to both
-   commands in step 3: the updater writes that line to the root `AGENTS.md`
-   and seeds no `.coderabbit.yaml`, and the installer's pointer block names the
-   `/review` verdict as the gate. Neither deletes an existing CodeRabbit config.
+   way, or signs both ways, ask the user. A repo without CodeRabbit adds
+   `--no-coderabbit` to both commands in step 3: the updater writes that line
+   to the root `AGENTS.md` and seeds no `.coderabbit.yaml`, and the
+   installer's pointer block names the `/review` verdict as the gate. Neither
+   deletes an existing CodeRabbit config.
 
 3. **Bootstrap** the machinery and templates (add `--no-coderabbit` to both
    commands per step 2; it needs kit v1.10.0 or later):
