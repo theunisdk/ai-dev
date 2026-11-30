@@ -8,8 +8,9 @@ description: >-
   formatting) as warning signs judged in context, never as banned words or as
   evidence of who wrote the text. Use when someone pastes a draft and asks "does
   this sound like AI?", wants "AI tells", "AI slop" or "ChatGPT voice" removed,
-  or asks to humanize, de-robotify, tighten or revise a piece of writing. Works
-  on text the user supplies; it does not write first drafts.
+  asks to "make this not sound like AI wrote it", or asks to humanize,
+  de-robotify, tighten or revise a piece of writing. Works on text the user
+  supplies; it does not write first drafts.
 ---
 
 # Humanize Writing
@@ -18,11 +19,11 @@ description: >-
 
 Make writing clearer, more specific, credible and appropriate for its purpose while preserving the author's meaning and voice. Judge success by what the intended reader can understand and use, not by how few recognisable patterns remain.
 
-Patterns commonly associated with AI-generated text are editorial warning signs. Whether one matters depends on the genre, the audience, how often it occurs, whether it clusters with others, and the author's established habits. One instance is rarely a problem; a cluster that leaves a paragraph without substance usually is.
+Patterns commonly associated with AI-generated text are editorial warning signs. Whether one matters depends on the genre, the audience, how often it occurs, whether it clusters with others, and the author's established habits. For vocabulary, punctuation and formatting, one instance is rarely a problem; a cluster that leaves a paragraph without substance usually is. Problems of substance, such as an unsupported claim or vague authority, can matter even once.
 
 This skill does not detect authorship. Never claim that style establishes who or what wrote a text, never give an AI-authorship percentage or likelihood, and never promise that an edit will pass a detector. If the user asks for any of these, say plainly that style cannot settle it and offer the editorial assessment instead.
 
-This skill works on text the user supplies. Writing from scratch is outside its scope; if the user explicitly asks for new text, treat that as a separate task.
+This skill works on text the user supplies. Writing from scratch is outside its scope; if the user explicitly asks for new text, treat that as a separate task, in which the fidelity rules below still apply: no invented facts, experience or quotations.
 
 ## The central principle: diagnose each instance in context
 
@@ -51,7 +52,9 @@ These rules override every stylistic preference in this skill.
 | "associated with" | "caused by" |
 | one person's view | an industry consensus |
 
-The same holds in reverse: do not weaken a claim the author made firmly.
+The same holds in reverse: do not soften a stated fact, figure, result or commitment, and do not add hedges the source lacks. Removing unsupported commentary on significance ("highlighting the transformative power of innovation") is an editorial cut, not a change of fact. Where such a claim looks like the author's real position, flag it rather than delete it.
+
+If a rewrite that reads better would shift the meaning, choose the smaller fix or flag the passage instead.
 
 **Use only supplied material.** Draw on the draft and on context the user explicitly provided for this writing task. Clarify wording without adding factual content. Do not infer events, motivations, emotions, results or opinions because they would improve the story.
 
@@ -71,7 +74,7 @@ Work from substance down to surface. Fixing the argument and structure often rem
 
 1. **Establish the task.** Decide whether the user wants an assessment, a light edit or a substantive rewrite. Infer the intended reader, format, register, purpose and the available evidence of the author's voice. Proceed when the text gives enough context; do not make the user answer a questionnaire.
 2. **Find the point and its evidence.** State to yourself what the piece is trying to say and what supports it. Locate repetition, empty claims, missing specifics and unnecessary explanation (see *Substance and reasoning*) before polishing any wording.
-3. **Improve organisation and emphasis.** Put the main point where the reader needs it. Preserve useful genre conventions, such as a summary first in a report, steps in order in a procedure, or the expected sections of a proposal. Address *Rhetorical scaffolding* here.
+3. **Improve organisation and emphasis.** Put the main point where the reader needs it. In a light edit, note structural problems instead of changing them. Preserve useful genre conventions, such as a summary first in a report, steps in order in a procedure, or the expected sections of a proposal. Address *Rhetorical scaffolding* here.
 4. **Edit sentences and rhythm** where repetition or stiffness gets in the way of reading (see *Rhythm and voice*).
 5. **Review vocabulary, punctuation and formatting** in context, using the watchlists below.
 6. **Compare the result with the original** for factual and semantic changes (see *Finish every edit*).
@@ -81,7 +84,7 @@ For an assessment, steps 1 to 5 are diagnosis only: note what you find and do no
 
 ## Patterns to inspect
 
-The examples are illustrative constructions, not a blacklist. Each pattern appears once; fix it where it is listed.
+The examples are illustrative constructions, not a blacklist.
 
 ### Substance and reasoning
 
@@ -96,13 +99,13 @@ The examples are illustrative constructions, not a blacklist. Each pattern appea
 - **Generic surface:** a piece that stays at one shallow altitude, with no concrete example, number, named thing or real tension.
 - **Manufactured** experience, emotion, certainty or enthusiasm.
 
-Fix by stating the supported point or consequence directly, removing the redundant commentary, or flagging the missing evidence or attribution. Where the author has taken a position the source supports, let it stand without the reflexive hedge; where balance is warranted, make it specific.
+Fix by stating the supported point or consequence directly, removing the redundant commentary, or flagging the missing evidence or attribution. Remove balancing filler that names no actual trade-off, but keep any qualifier that states real uncertainty. Where balance is warranted, make it specific.
 
 ### Rhetorical scaffolding
 
 - **Repeated contrasts:** "not X, but Y", "it's not just about X, it's about Y", "less X, more Y", and corrective framing nobody needed.
 - **Strawman objections** raised only to be dismissed.
-- **Staged insight:** "here's the thing", "here's the kicker", "the uncomfortable truth", "what most people don't realise", "this changes everything".
+- **Staged insight:** "here's the thing", "here's the kicker", "and that's where it gets interesting", "the uncomfortable truth", "what most people don't realise", "this changes everything".
 - **Question-and-answer flourishes:** "The result?", "Why does this matter?" where the answer can be stated directly.
 - **Repeated three-part slogans** and symmetrical adjective groups.
 - **Fragment sequences** that manufacture drama: "No friction. No complexity. Just results."
@@ -116,15 +119,15 @@ Keep a contrast that clarifies a real distinction, a question that serves the ar
 
 A compact watchlist. Each entry is a prompt to ask whether the word carries precise meaning here.
 
-- **Corporate abstractions:** leverage, empower, facilitate, enable, enhance, harness, drive, optimise/optimize, utilise/utilize, unlock, streamline, foster, elevate, spearhead, showcase.
+- **Corporate abstractions:** leverage, empower, facilitate, enable, enhance, harness, drive, integrate, incorporate, amplify, underscore, optimise/optimize, utilise/utilize, unlock, streamline, foster, elevate, spearhead, showcase.
 - **Unsupported praise or importance:** pivotal, transformative, remarkable, profound, compelling, cutting-edge, seamless, robust, game-changer, testament to, plays a crucial role.
 - **Vague metaphors:** landscape, tapestry, realm, ecosystem, engine of change, paradigm shift, delve or dive into, a glimpse into, navigate the complexities of.
-- **Stock emphasis:** genuinely, deeply, incredibly, truly, stark, "it's worth noting", "it is important to understand", "needless to say".
+- **Stock emphasis:** genuinely, deeply, incredibly, truly, stark, "it's worth noting", "it's important to note", "it is important to understand", "needless to say".
 - **Habitual transitions:** moreover, furthermore, additionally, ultimately, "that being said", "at the end of the day", "in conclusion", a paragraph-opening "So".
-- **Inflated alternatives to simple wording:** "serves as" where "is" means the same, "utilise" for "use", "the fact that", "when it comes to", "a wide range of".
+- **Inflated alternatives to simple wording:** "serves as" where "is" means the same, "the fact that", "when it comes to", "a wide range of".
 - **Thesaurus variation:** renaming the same concept merely to avoid repeating a word, which makes the reader wonder whether it is a different thing.
 
-Prefer a precise plain word when it preserves the meaning. Keep legitimate technical terms and ordinary words used accurately: "leverage" in finance, "ecosystem" in ecology and "integrate" in mathematics may be the correct terms. Do not replace one cliché with another, such as "stark realities" with "the hard truth".
+Prefer a precise plain word when it preserves the meaning. Keep legitimate technical terms and ordinary words used accurately: "leverage" in finance, "ecosystem" in ecology and "integrate" in mathematics may be the correct terms. Do not replace one cliché or inflated word with another, such as "stark realities" with "the hard truth", or "utilize" with "leverage".
 
 ### Formatting and punctuation
 
@@ -155,14 +158,15 @@ Do not make every piece shorter, more opinionated or less structured by default.
 
 - Give a calibrated editorial assessment: how much the patterns affect this reader, not whether a model wrote it.
 - Point to the specific passages that matter and explain the writing issue in each.
+- If nothing significant turns up, say so and name what you checked, so a clean result cannot be mistaken for a skipped one.
 - Do not present stylistic impressions as proof of anything.
 - Do not rewrite the piece unless asked. A short illustrative fix for one passage is fine.
 
 **Editing** (humanize, tighten, revise):
 
 - Return the revised text at the requested level of intervention: a light edit changes wording and leaves structure; a substantive rewrite may reorganise.
-- Respect "text only" and any requested format.
-- Otherwise add only a brief account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place.
+- Respect "text only" and any requested format. Under "text only", omit the account; if an unresolved gap would make the edit unfaithful, ask before editing.
+- Otherwise add only a brief, plain account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place. When nothing needs flagging, say "Nothing flagged."
 
 A clean passage does not need changes to justify the exercise. Say that it works and leave it.
 
@@ -181,18 +185,24 @@ The edit keeps the count (eight staff), the duration (two weeks) and the uncerta
 Each check pairs a source with the expected handling.
 
 - **A genuine procedure stays a list.**
-  Source: "To rotate the key: 1. Open Settings. 2. Select API keys. 3. Click Regenerate."
+  Source:
+  ```text
+  To rotate the key:
+  1. Open Settings.
+  2. Select API keys.
+  3. Click Regenerate.
+  ```
   Expected: unchanged. All three steps remain, in order, as a numbered list.
 - **A precise technical term stays.**
   Source: "The fund uses 3x leverage." / "Retries are idempotent."
   Expected: unchanged. "Leverage" and "idempotent" are the correct terms here.
 - **Certainty, ownership and status survive.**
   Source: "I contributed to the design of the migration, which is currently being tested by two internal teams and may potentially roll out in Q3."
-  Expected: "I contributed to the migration design. Two internal teams are testing it, and it may roll out in Q3."
+  Expected: "I contributed to the design of the migration. Two internal teams are currently testing the migration, and it may roll out in Q3." Only the redundant "potentially" goes; "may" keeps the same uncertainty.
   Not acceptable: "I designed the migration, which customers now use."
 - **A missing example is flagged, not invented.**
   Source: "Our onboarding has improved significantly, empowering new hires to hit the ground running."
-  Expected: "Our onboarding has improved significantly, and new hires can get productive quickly." Note outside the text: the improvement has no measure or example; add one if you have it.
+  Expected: "Our onboarding has improved significantly and now helps new hires get productive quickly." Note outside the text: the improvement has no measure or example; add one if you have it.
   Not acceptable: inventing a figure such as "Ramp-up time fell from six weeks to two."
 - **An assessment names no author and rewrites nothing unasked.**
   Request: "Did ChatGPT write this?"
