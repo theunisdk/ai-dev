@@ -165,7 +165,7 @@ Do not make every piece shorter, more opinionated or less structured by default.
 **Editing** (humanize, tighten, revise):
 
 - Return the revised text at the requested level of intervention: a light edit changes wording and leaves structure; a substantive rewrite may reorganise.
-- Respect "text only" and any requested format. Under "text only", return the text alone, plus a single "No changes needed." line when it comes back unchanged; if an unresolved gap would make the edit unfaithful, ask before editing.
+- Respect "text only" and any requested format. Under "text only", return the text with no account. After it, on lines of their own, add only "No changes needed." when the text comes back unchanged, and any flag for a questionable fact or attribution, because dropping that would hide a fidelity risk. Other notes, such as a missing example, are left out. If a gap prevents a faithful, useful edit, ask before editing.
 - Otherwise add only a brief, plain account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place. When nothing needs flagging, say "Nothing flagged."
 
 A clean passage does not need changes to justify the exercise. Say that it works and leave it; under "text only", the "No changes needed." line is that statement.
@@ -202,14 +202,14 @@ Each check pairs a source with the expected handling.
   Not acceptable: "I designed the migration, which customers now use."
 - **A missing example is flagged, not invented.**
   Source: "Our onboarding has improved significantly, empowering new hires to hit the ground running."
-  Expected: "Our onboarding has improved significantly and now helps new hires get productive quickly." Note outside the text: the improvement has no measure or example; add one if you have it.
+  Expected: "Our onboarding has improved significantly and now helps new hires get productive quickly." Note outside the text: the improvement has no measure or example; add one if you have it. Under "text only", the edited text alone; the note is left out.
   Not acceptable: inventing a figure such as "Ramp-up time fell from six weeks to two."
 - **An assessment names no author and rewrites nothing unasked.**
   Request: "Did ChatGPT write this?"
   Expected: a statement that style cannot establish authorship, then the editorial assessment: which passages lean on stock phrasing or scaffolding, which read well, and why. No full rewrite.
 - **Effective prose is left alone.**
   Source: "The build failed because the cache key ignored the lockfile. We now include the lockfile hash in the key."
-  Expected: no changes, and a one-line note that it already works (under "text only": the text plus "No changes needed.").
+  Expected: the text unchanged, a one-line note that it already works, and "Nothing flagged." Under "text only": the text, then "No changes needed." on its own line.
 
 ## Finish every edit
 
