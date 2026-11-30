@@ -18,30 +18,34 @@ the public GitHub repo is the fallback and always works.
 ## Steps
 
 1. **Preconditions**: inside a git repo; `git`, `jq`, and `codex`
-   (authenticated) on PATH. If `.review/rubric.md` already exists, stop —
-   this repo has the kit; run `scripts/review-update.sh` to update it
-   instead.
+   (authenticated) on PATH, and `gh` for step 2's PR check. If
+   `.review/rubric.md` already exists, stop — this repo has the kit; run
+   `scripts/review-update.sh` to update it instead.
 
 2. **Settle whether the repo uses CodeRabbit.** Signs it does: a CodeRabbit
    config at the root (`.coderabbit.yaml`, `.coderabbit.yml`,
-   `.coderabbit.config.ts`), or CodeRabbit activity on recent PRs:
+   `.coderabbit.config.ts`, or undotted `coderabbit.yaml`/`coderabbit.yml`),
+   or CodeRabbit activity on recent PRs:
    ```bash
    gh pr list --state all -L 10 --json reviews,comments \
-     -q '[.[] | (.reviews[].author.login, .comments[].author.login)] | map(select(test("coderabbit";"i"))) | length'
+     -q '[.[] | (.reviews[].author.login // empty, .comments[].author.login // empty)] | map(select(test("coderabbit";"i"))) | length'
    ```
-   A line reading exactly `CodeRabbit: none`, on its own, in the root
-   `AGENTS.md` or `CLAUDE.md` means it already opted out. With no sign either
-   way, or signs both ways, ask the user. A repo without CodeRabbit adds
-   `--no-coderabbit` to both commands in step 3: the updater writes that line
-   to the root `AGENTS.md` and seeds no `.coderabbit.yaml`, and the
-   installer's pointer block names the `/review` verdict as the gate. Neither
-   deletes an existing CodeRabbit config.
+   A count of 0, or a `gh` error, is no sign either way: a clean CodeRabbit
+   pass can leave only a commit status. A line reading exactly
+   `CodeRabbit: none`, on its own and outside fenced code and the kit's
+   managed block, in the root `AGENTS.md` or `CLAUDE.md` means it already
+   opted out. With no sign either way, or signs both ways, ask the user. A
+   repo without CodeRabbit adds `--no-coderabbit` to the updater and to the
+   installer in step 3: the updater writes that line to the root `AGENTS.md`
+   and seeds no `.coderabbit.yaml`, and the installer's pointer block names the
+   `/review` verdict as the gate. Neither deletes an existing CodeRabbit config.
 
-3. **Bootstrap** the machinery and templates (add `--no-coderabbit` to both
-   commands per step 2; it needs kit v1.10.0 or later):
+3. **Bootstrap** the machinery and templates (with `--no-coderabbit` per
+   step 2; an updater older than v1.10.0 rejects it, so pull the clone first):
    ```bash
    # local hub clone:
-   bash ~/dev/private/codex-review-kit/scripts/review-update.sh --init
+   git -C ~/dev/private/codex-review-kit pull --ff-only \
+     && bash ~/dev/private/codex-review-kit/scripts/review-update.sh --init
    # or, no local clone — fetch the latest release, never `main`:
    KIT=https://github.com/theunisdk/codex-review-kit
    TAG=$(git ls-remote --tags --refs --sort=-v:refname "$KIT" 'v*' | head -1 | sed 's|.*refs/tags/||')
@@ -50,7 +54,7 @@ the public GitHub repo is the fallback and always works.
    ```
    Then `./scripts/review-install.sh` (per-machine: codex profile pinned to
    the fleet-standard model, git hooks, AGENTS.md/CLAUDE.md pointers). It
-   takes only `--check` and `--no-coderabbit`; any other argument exits 64.
+   takes `--check`, `--no-coderabbit` and `--help`; any other argument exits 64.
    Confirm the gate with `./scripts/review.sh --coderabbit`: its
    `review-coderabbit:` line exits 0 (`in use`), 3 (`none`) or 1 (`unknown`).
    Resolve `unknown`, or an answer that contradicts step 2, before going on.
