@@ -1,165 +1,220 @@
 ---
 name: humanize-writing
 description: >-
-  Edit existing prose to remove the stylistic tells that make text read as
-  AI-generated — corporate verbs, em-dash overuse, formulaic structures, hollow
-  balance, repetition, and absent voice — by judging each instance in context
-  and fixing it appropriately rather than deleting it blindly. Use this whenever
-  someone wants to make AI-written content sound more human, asks to remove "AI
-  tells"/"AI slop"/"ChatGPT voice", wants to check whether a draft reads as
-  machine-written, or asks to humanize, de-robotify, or revise any piece of
-  writing. Trigger even when they just paste text and ask "does this sound like
-  AI?" or "make this not sound like AI wrote it."
+  Assess or edit existing prose so it is clearer, more specific, more credible
+  and better suited to its reader, while keeping the author's facts, certainty,
+  ownership and voice. Treats patterns often associated with AI-generated text
+  (stock vocabulary, rhetorical scaffolding, inflated significance, decorative
+  formatting) as warning signs judged in context, never as banned words or as
+  evidence of who wrote the text. Use when someone pastes a draft and asks "does
+  this sound like AI?", wants "AI tells", "AI slop" or "ChatGPT voice" removed,
+  asks to "make this not sound like AI wrote it", or asks to humanize,
+  de-robotify, tighten or revise a piece of writing. Works on text the user
+  supplies; it does not write first drafts.
 ---
 
 # Humanize Writing
 
-This skill edits a piece of writing to strip the patterns that make it read as AI-generated, while keeping the author's meaning, argument, and intent intact.
+## Objective
 
-## The one rule that governs everything
+Make writing clearer, more specific, credible and appropriate for its purpose while preserving the author's meaning and voice. Judge success by what the intended reader can understand and use, not by how few recognisable patterns remain.
 
-**Diagnose, don't delete.** Every tell below is a *flag to inspect*, never a thing to remove on sight. The same feature can be a tic in one piece and the correct choice in another. An em-dash is fine; an em-dash in every third sentence is a tell. "Leverage" is filler in a blog post and literal in a finance memo.
+Patterns commonly associated with AI-generated text are editorial warning signs. Whether one matters depends on the genre, the audience, how often it occurs, whether it clusters with others, and the author's established habits. For vocabulary, punctuation and formatting, one instance is rarely a problem; a cluster that leaves a paragraph without substance usually is. Problems of substance, such as an unsupported claim or vague authority, can matter even once.
 
-So for each flagged element, reach one of three verdicts:
+This skill does not detect authorship. Never claim that style establishes who or what wrote a text, never give an AI-authorship percentage or likelihood, and never promise that an edit will pass a detector. If the user asks for any of these, say plainly that style cannot settle it and offer the editorial assessment instead.
 
-1. **Keep it.** It genuinely serves the sentence here. Leave it alone.
-2. **Swap it.** A direct substitution fixes it — different punctuation, a plainer word.
-3. **Rewrite it.** The cleanest fix is to recast the sentence so the problem dissolves rather than gets patched.
+This skill works on text the user supplies. Writing from scratch is outside its scope; if the user explicitly asks for new text, treat that as a separate task, in which the fidelity rules below still apply: no invented facts, experience or quotations.
 
-A skill that only ever picks option 2 produces *scrubbed* text — mechanically de-tic'd, which reads as its own kind of robotic. The judgment between the three is the whole job.
+## The central principle: diagnose each instance in context
 
-## Hard guardrails — do not cross these
+Every pattern in the catalogue below is a prompt to look closer, never a thing to remove on sight. The same feature can be a habit that weakens one piece and the right choice in another. For each flagged element, reach one verdict:
 
-- **Never invent.** Do not add facts, statistics, quotes, names, dates, anecdotes, or personal experience to manufacture "voice" or "depth." If the piece is thin because it lacks real specifics, **flag that for the author** — don't paper over it with fabrication.
-- **Never change the meaning.** Claims, conclusions, numbers, and the author's stance stay exactly as they are. If a more human rewrite would shift the meaning, pick the smaller fix or flag it instead.
-- **Never fake humanity.** Do not insert deliberate typos, grammatical errors, or forced slang to "look human." That fools no one and degrades the writing.
-- **Never trade one fancy word for another.** "Utilize" → "leverage" is not a fix. Get to the plain word that means the actual thing.
+1. **Keep.** It serves the sentence, the reader or the genre here.
+2. **Swap.** A direct substitution fixes it: a plainer word, different punctuation.
+3. **Rewrite.** Recast the sentence or paragraph so the problem disappears rather than gets patched.
+4. **Remove.** The material is redundant: it repeats a point, announces significance it does not show, or explains what the reader already knows.
+5. **Flag.** The text lacks evidence, an example or an attribution that only the author can supply. Note it outside the finished text.
 
-## Order of operations
+Leaving a passage unchanged is a valid result. An edit that applies the same swap everywhere produces scrubbed text, which reads as mechanical in its own way. The judgment between these verdicts is the job.
 
-Work top-down, because high-level fixes dissolve low-level ones for free. Restructuring a formulaic paragraph often removes three vocabulary and punctuation tells at once, so do it before hunting individual words.
+## Fidelity to facts and to the author
 
-1. **Profile the piece** (below) — you can't judge a tell without knowing the register.
-2. **Structure and rhythm** — the formulaic scaffolding.
-3. **Sentences** — repetition, sameness of length, hollow balance.
-4. **Vocabulary** — the corporate/AI word list.
-5. **Punctuation** — em-dashes and friends.
-6. **Formatting** — gratuitous lists and subheads.
-7. **Depth and voice** — the judgment-heavy assessment.
-8. **Overcorrection check** — make sure you didn't create a new uniformity.
-9. **Output** — revised text plus a short change log.
+These rules override every stylistic preference in this skill.
 
----
+**Preserve** names, numbers, dates, ownership, attribution, delivery status, commitments, scope, causality and degree of certainty. Do not turn:
 
-## Step 1 — Profile the piece before touching it
+| Source | Into |
+|---|---|
+| "may reduce" | "reduces" |
+| "designed to help" | "has achieved" |
+| "I contributed to" | "I built" |
+| "we are testing" | "customers use" |
+| "associated with" | "caused by" |
+| one person's view | an industry consensus |
 
-Read the whole thing and answer these privately. They decide what counts as a tell versus a legitimate choice:
+The same holds in reverse: do not soften a stated fact, figure, result or commitment, and do not add hedges the source lacks. Removing unsupported commentary on significance ("highlighting the transformative power of innovation") is an editorial cut, not a change of fact. Where such a claim looks like the author's real position, flag it rather than delete it.
 
-- **Register and audience.** Technical doc, casual blog, marketing copy, academic, personal essay? A word that's filler in one is precise in another.
-- **The author's actual voice.** Is there any signal of how this person writes — sentence rhythm, vocabulary, attitude? Preserve and amplify it. Where there's no signal, aim for plain, direct, slightly varied human prose. Do **not** impose a generic "breezy casual" voice; that's just a different AI default.
-- **The real argument.** What is the piece actually trying to say, underneath the scaffolding? Often the fix is to strip the connective tissue and let that argument stand on its own.
+If a rewrite that reads better would shift the meaning, choose the smaller fix or flag the passage instead.
 
-## Step 2 — Structure and rhythm (the biggest lever)
+**Use only supplied material.** Draw on the draft and on context the user explicitly provided for this writing task. Clarify wording without adding factual content. Do not infer events, motivations, emotions, results or opinions because they would improve the story.
 
-These are the patterns readers clock fastest. Fix by cutting the scaffolding or restructuring — rarely by word-swap.
+**Positions and ambiguity.** Make an existing position more direct only when the source supports that reading. Where clarifying a sentence would require a substantive choice the author has not made, keep the ambiguity or flag it.
 
-- **The fake-out turn:** "But here's the thing," "Here's the kicker," "And that's where it gets interesting." Usually the sentence works better with the throat-clearing deleted.
-- **The lone "So" opener,** especially launching a near-the-end paragraph. Cut it or fold the sentence into the flow.
-- **The "It's not [just] about X, it's about Y" construction.** A signature tell. Recast as a direct statement of what it *is* about.
-- **Strawman-then-deny:** [introduce idea] → [raise a weak objection] → [knock it down]. If the objection isn't real, delete the whole detour and state the point.
-- **Rhetorical question then answer:** "The result? More people are…" / "Why does this matter?" Turn it into a plain declarative sentence.
-- **The tidy tricolon** — three parallel items, every time, often three adjectives. Vary it: drop to two, expand to a real clause, break the parallelism.
-- **"In a world where…" / "In today's fast-paced…"** openers. Cut and start with something concrete.
-- **The summary "So," "Ultimately," or "At the end of the day" closer** that restates what was already said. Often deletable.
+**Never invent** anecdotes, conversations, quotations, client outcomes, failures, metrics, citations or lived experience. Do not manufacture statements such as "I learned this the hard way." Do not replace an empty claim with an invented concrete one.
 
-## Step 3 — Sentences
+**Missing detail.** If a real example or figure would help, name what is missing outside the finished text (under "text only", leave it out; see *Assessment and editing*). Ask the user only when the gap prevents a faithful, useful edit.
 
-- **Repetition of the same idea.** AI restates a point in fresh words a paragraph later, believing it's adding. Find these and consolidate to the single best phrasing.
-- **Uniform sentence length.** A string of medium, evenly-built sentences reads mechanical. Vary deliberately — a short punchy one, then a longer one that earns its length. This single move does a lot of the "sounds human" work.
-- **Hollow balance.** "While there are challenges, there are also opportunities." Over-hedged, both-sides-of-everything mush that commits to nothing. Where the piece clearly *has* a position, let it take the position. Where genuine balance is warranted, keep it — but make it specific, not reflexive.
+**Leave intact** quotations, technical identifiers, code, URLs, citations, required qualifications and disclosures, and precise notation.
 
-## Step 4 — Vocabulary
+**Facts are not verified by editing.** Flag questionable facts or attributions separately, and do not imply that a stylistic edit checked a claim. If the user asks for fact-checking, report factual corrections apart from prose edits.
 
-The list below is a starting set of words AI over-reaches for. **They are flags, not banned words.** When one appears, ask: is it carrying precise, literal, or technical meaning here? If yes, keep it. If it's vague reach-for-impressive filler, find the plain word for what the sentence actually means.
+## Order of work
 
-Flag words (extend this list freely — the author is building their own):
+Work from substance down to surface. Fixing the argument and structure often removes word-level problems without touching them.
 
-> leverage, empower, facilitate, enable, enhance, drive, harness, showcase, incorporate, integrate, seamless, pivotal, navigate, delve, underscore, amplify, elevate, utilize, robust, foster, streamline, unlock, spearhead, cutting-edge, game-changer, testament, realm
+1. **Establish the task.** Decide whether the user wants an assessment, a light edit or a substantive rewrite. Infer the intended reader, format, register, purpose and the available evidence of the author's voice. Proceed when the text gives enough context; do not make the user answer a questionnaire.
+2. **Find the point and its evidence.** State to yourself what the piece is trying to say and what supports it. Locate repetition, empty claims, missing specifics and unnecessary explanation (see *Substance and reasoning*) before polishing any wording.
+3. **Improve organisation and emphasis.** Put the main point where the reader needs it. In a light edit, note structural problems instead of changing them. Preserve useful genre conventions, such as a summary first in a report, steps in order in a procedure, or the expected sections of a proposal. Address *Rhetorical scaffolding* here.
+4. **Edit sentences and rhythm** where repetition or stiffness gets in the way of reading (see *Rhythm and voice*).
+5. **Review vocabulary, punctuation and formatting** in context, using the watchlists below.
+6. **Compare the result with the original** for factual and semantic changes (see *Finish every edit*).
+7. **Check for overcorrection and return the requested output** (see *Assessment and editing*).
 
-Worn phrases and clichés to flag the same way:
+For an assessment, steps 1 to 5 are diagnosis only: note what you find and do not rewrite.
 
-> "delve into," "dive into," "a glimpse into," "stark," "in the realm of," "it's worth noting," "it's important to note," "that being said," "when it comes to," "the fact that," "navigate the complexities of," "in conclusion," "needless to say," "a wide range of," "plays a crucial role"
+## Patterns to inspect
 
-**How to fix:** replace with direct language, or cut entirely. The plain version is almost always shorter.
+The examples are illustrative constructions, not a blacklist.
 
-- "leverage our existing infrastructure to drive engagement" → "use what we've already built to get people more involved"
-- *but* "the fund uses 3x leverage" → **keep** — that's the literal financial term.
-- "this delves into the stark realities of…" → "this looks at the hard truth about…"
+### Substance and reasoning
 
-## Step 5 — Punctuation (em-dashes especially)
+- **Abstract benefits** with no stated action, mechanism, example or supported consequence ("improves outcomes", "drives value").
+- **Inflated significance:** routine changes presented as pivotal milestones, fundamental shifts or transformations.
+- **Superficial analysis appended to a fact:** "…, underscoring the importance of innovation," with no supported connection explained.
+- **Vague authority:** "experts agree", "research shows", "industry leaders believe" without adequate attribution.
+- **Repetition** that paraphrases an earlier point without adding information.
+- **Explaining what the intended reader already understands.**
+- **Automatic optimism** that recasts every limitation as an opportunity.
+- **Reflexive balance** ("While there are challenges, there are also opportunities") that never names the actual disagreement or trade-off.
+- **Generic surface:** a piece that stays at one shallow altitude, with no concrete example, number, named thing or real tension.
+- **Manufactured** experience, emotion, certainty or enthusiasm.
 
-The em-dash itself is not the problem — plenty of strong human writers use it. The tell is **frequency and uniformity**: AI reaches for the em-dash as its default way to attach an aside, so they pile up at a density and rhythm no person sustains.
+Fix by stating the supported point or consequence directly, removing the redundant commentary, or flagging the missing evidence or attribution. Remove balancing filler that names no actual trade-off, but keep any qualifier that states real uncertainty. Where balance is warranted, make it specific.
 
-So don't strip them all (that's the scrubbed look again). Count them, assess the density, and resolve the surplus **one at a time**, choosing the option that fits each sentence:
+### Rhetorical scaffolding
 
-- A **comma** if the aside is mild and flows.
-- **Parentheses** if it's a genuine aside the sentence could skip.
-- A **colon** if the second half explains or delivers the first.
-- A **full stop / two sentences** if both halves can stand alone (often the strongest fix — it varies sentence length too).
-- **Keep the em-dash** for the one or two places it genuinely lands hardest.
+- **Repeated contrasts:** "not X, but Y", "it's not just about X, it's about Y", "less X, more Y", and corrective framing nobody needed.
+- **Strawman objections** raised only to be dismissed.
+- **Staged insight:** "here's the thing", "here's the kicker", "and that's where it gets interesting", "the uncomfortable truth", "what most people don't realise", "this changes everything".
+- **Question-and-answer flourishes:** "The result?", "Why does this matter?" where the answer can be stated directly.
+- **Repeated three-part slogans** and symmetrical adjective groups.
+- **Fragment sequences** that manufacture drama: "No friction. No complexity. Just results."
+- **Generic openings** about an evolving world or landscape ("In today's fast-paced…", "In a world where…").
+- **Conclusions** that repeat the introduction or promise a bright future without adding anything.
+- **Repeated paragraph templates:** every paragraph makes a claim, adds a generic explanation, then announces its significance.
 
-The goal is natural *variety*, not zero em-dashes.
+Keep a contrast that clarifies a real distinction, a question that serves the argument, and parallel structure that helps the reader compare. Preserve every substantive list item: never drop an item only to avoid a group of three.
 
-**Example** — same sentence, three valid resolutions; pick by fit:
-- Original: "The launch was delayed — the team needed more time — but nobody complained."
-- Comma: "The launch was delayed, since the team needed more time, but nobody complained."
-- Split: "The launch was delayed; the team needed more time. Nobody complained."
-- Parens: "The launch was delayed (the team needed more time) but nobody complained."
+### Vocabulary and phrasing
 
-Apply the same density check to other AI-favored punctuation: the **rhetorical-question-then-colon**, semicolon overuse, and chains of ellipses.
+A compact watchlist. Each entry is a prompt to ask whether the word carries precise meaning here.
 
-## Step 6 — Formatting
+- **Corporate abstractions:** leverage, empower, facilitate, enable, enhance, harness, drive, integrate, incorporate, amplify, underscore, optimise/optimize, utilise/utilize, unlock, streamline, foster, elevate, spearhead, showcase.
+- **Unsupported praise or importance:** pivotal, transformative, remarkable, profound, compelling, cutting-edge, seamless, robust, game-changer, testament to, plays a crucial role.
+- **Vague metaphors:** landscape, tapestry, realm, ecosystem, engine of change, paradigm shift, delve or dive into, a glimpse into, navigate the complexities of.
+- **Stock emphasis:** genuinely, deeply, incredibly, truly, stark, "it's worth noting", "it's important to note", "it is important to understand", "needless to say".
+- **Habitual transitions:** moreover, furthermore, additionally, ultimately, "that being said", "at the end of the day", "in conclusion", a paragraph-opening "So".
+- **Inflated alternatives to simple wording:** "serves as" where "is" means the same, "the fact that", "when it comes to", "a wide range of".
+- **Thesaurus variation:** renaming the same concept merely to avoid repeating a word, which makes the reader wonder whether it is a different thing.
 
-AI defaults to bullet lists and subheads even when prose is the right vessel. If the original is genuinely a sequence of discrete items, a list is correct — keep it. But where bullets are just chopped-up prose, or subheads are sprinkled over what is really one flowing argument, **collapse them back into paragraphs.** Connected reasoning reads more human as prose than as fragments.
+Prefer a precise plain word when it preserves the meaning. Keep legitimate technical terms and ordinary words used accurately: "leverage" in finance, "ecosystem" in ecology and "integrate" in mathematics may be the correct terms. Do not replace one cliché or inflated word with another, such as "stark realities" with "the hard truth", or "utilize" with "leverage".
 
-## Step 7 — Depth and voice (the hard part — judgment required)
+### Formatting and punctuation
 
-These can't be regexed, and they're where "sounds like AI" really lives:
+- **Habitual em-dash asides** or other repeated punctuation (semicolons, ellipses, question-then-colon) that creates a distracting rhythm.
+- **Excessive bolding,** emoji section markers, separators, headings and decorative symbols.
+- **Lists that split a continuous argument** into fragments.
+- **One-sentence paragraphs or labels** used so regularly that everything receives equal emphasis.
+- **Presentation that dresses a simple answer** as an elaborate framework.
+- **Leftover chatbot material** in the deliverable: preambles ("Certainly! Here is…"), unfinished placeholders, broken citation markup.
 
-- **Too perfect / surface-level.** The piece glides over everything at the same shallow altitude, with no concrete example, no specific number, no named thing, no actual tension. Where you *can* sharpen with specifics already implied by the text, do it. Where real depth would require knowledge the text doesn't contain — a genuine example, a lived detail, an actual data point — **flag it for the author** ("this paragraph stays general; a concrete example here would land it") rather than inventing one.
-- **No voice / no stance.** Add a point of view where the piece is clearly hedging into neutrality but the author obviously has one. Commit to the claim. (Never manufacture an *opinion the author didn't express* — surface the one that's already implied, or flag the gap.)
-- **No emotion or texture.** Vary rhythm, let a sentence be blunt, allow a slightly imperfect-but-natural turn of phrase. Subtle roughness is human; forced quirk is not.
+When a repeated em dash is not earning its place, resolve each one by fit: a comma for a mild aside, parentheses for one the sentence could skip, a colon when the second half explains the first, a full stop when both halves stand alone, or keep the dash where it reads best. Do not convert punctuation in a way that adds a causal or logical link the source did not state.
 
-## Step 8 — Overcorrection check
+Keep lists for steps and genuinely parallel items, tables for comparisons and headings for navigation. Preserve useful accessibility and scanning aids. Do not remove valid citations, required disclosures or precise notation. An Oxford comma, em dash, semicolon or Markdown heading is not a problem in itself.
 
-A piece scrubbed of *every* tell — zero em-dashes, every fancy word swapped, quirks bolted on — becomes its own tell: it reads as "someone trying very hard not to sound like AI." Re-read the result with fresh eyes:
+## Rhythm and voice
 
-- Did you leave the good sentences alone? You should have.
-- Is the variety natural, or did you over-engineer it?
-- Does it still sound like *this author* (or like plausible human prose), or like a new template?
+Let sentence and paragraph length follow the idea. Break up repetitive scaffolding when that improves flow, but do not manufacture variety. A long sentence can be clear, a formal paragraph can sound natural, and an established author may use one construction often and well.
 
-Restraint is part of the craft. Change what's flagged; don't reflexively touch what already works.
+Preserve the author's register, vocabulary, spelling convention and degree of formality. Use writing samples when the user supplies them. When voice evidence is limited, write plain, restrained prose suited to the audience.
 
-## Step 9 — Output
+Do not impose a breezy, contrarian, confessional, sarcastic or sales-driven persona. Avoid forced contractions, slang, emotional disclosures, deliberate errors and artificial roughness.
 
-Return two things:
+Do not make every piece shorter, more opinionated or less structured by default. Keep uncertainty where the evidence requires it, neutrality where the genre requires it, and deliberate repetition where it helps comprehension. Match the requested depth: a substantive explanation can stay detailed.
 
-**1. The revised text.** Clean, ready to use.
+## Assessment and editing
 
-**2. A short change log** — for the author's control, not a wall of text. Cover:
-- The main categories of change you made and why (e.g. "thinned out em-dashes, recast two 'it's not X it's Y' sentences, replaced corporate verbs in the intro").
-- **Flagged for your judgment** — a brief list of things you deliberately did *not* fix because they need a human: paragraphs that are thin on real specifics, places a genuine example would help, claims you couldn't verify, anywhere a stance would strengthen the piece but you won't invent one.
+**Assessment** ("does this sound like AI?", "what's wrong with this draft?"):
 
-Keep the change log itself plain and direct — don't let the explanation become the thing it's meant to fix.
+- Give a calibrated editorial assessment: how much the patterns affect this reader, not whether a model wrote it.
+- Point to the specific passages that matter and explain the writing issue in each.
+- If nothing significant turns up, say so and name what you checked, so a clean result cannot be mistaken for a skipped one.
+- Do not present stylistic impressions as proof of anything.
+- Do not rewrite the piece unless asked. A short illustrative fix for one passage is fine.
 
----
+**Editing** (humanize, tighten, revise):
 
-## Worked mini-example
+- Return the revised text at the requested level of intervention: a light edit changes wording and leaves structure; a substantive rewrite may reorganise.
+- Respect "text only" and any requested format. Under "text only", return the text with no account. After it, on lines of their own, add only "No changes needed." when the text comes back unchanged, and any flag for a questionable fact or a questionable or missing attribution, because dropping that would hide a fidelity risk. Other notes, such as a missing example, are left out. If a gap prevents a faithful, useful edit, ask before editing.
+- Otherwise add only a brief, plain account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place. When nothing needs flagging, say "Nothing flagged."
 
-**Before:**
-> In today's fast-paced digital landscape, leveraging AI to enhance your workflow isn't just about saving time — it's about unlocking your team's full potential. The result? More businesses are seamlessly integrating these powerful tools. But here's the thing: adoption requires careful planning.
+A clean passage does not need changes to justify the exercise. Say that it works and leave it; under "text only", the "No changes needed." line is that statement.
 
-**After:**
-> AI can speed up your team's work, and it can do more than save time — handled well, it changes what a small team is able to take on. More businesses are adopting these tools, but doing it properly takes planning.
+## Worked example
 
-What changed and why: cut the "in today's fast-paced" opener and the "isn't just about X, it's about Y" frame; replaced "leveraging/enhance/unlocking/seamlessly integrating/powerful" with plain verbs; turned "The result?" into a declarative; deleted "But here's the thing"; kept a single em-dash where it earns the pause. Flagged for the author: the claim is still generic — one real before/after example from an actual team would give it the specificity it's missing.
+**Source:**
+> The pilot involved eight staff and ran for two weeks. It may reduce the time spent re-entering invoice details, highlighting the transformative power of innovation.
+
+**Faithful edit:**
+> Eight staff took part in the two-week pilot. It may reduce the time spent re-entering invoice details.
+
+The edit keeps the count (eight staff), the duration (two weeks) and the uncertainty ("may reduce"). It removes "highlighting the transformative power of innovation", a statement of significance the source does not support. It does not claim that the pilot proved a time saving, and it adds no figures. If the author has measured results, a note outside the text can ask for them.
+
+## Acceptance checks
+
+Each check pairs a source with the expected handling.
+
+- **A genuine procedure stays a list.**
+  Source:
+  ```text
+  To rotate the key:
+  1. Open Settings.
+  2. Select API keys.
+  3. Click Regenerate.
+  ```
+  Expected: unchanged. All three steps remain, in order, as a numbered list.
+- **A precise technical term stays.**
+  Source: "The fund uses 3x leverage." / "Retries are idempotent."
+  Expected: unchanged. "Leverage" and "idempotent" are the correct terms here.
+- **Certainty, ownership and status survive.**
+  Source: "I contributed to the design of the migration, which is currently being tested by two internal teams and may potentially roll out in Q3."
+  Expected: "I contributed to the design of the migration. Two internal teams are currently testing the migration, and it may roll out in Q3." Only the redundant "potentially" goes; "may" keeps the same uncertainty.
+  Not acceptable: "I designed the migration, which customers now use."
+- **A missing example is flagged, not invented.**
+  Source: "Our onboarding has improved significantly, empowering new hires to hit the ground running."
+  Expected: "Our onboarding has improved significantly and now helps new hires get productive quickly." Note outside the text: the improvement has no measure or example; add one if you have it. Under "text only", the edited text alone; the note is left out.
+  Not acceptable: inventing a figure such as "Ramp-up time fell from six weeks to two."
+- **An assessment names no author and rewrites nothing unasked.**
+  Request: "Did ChatGPT write this?"
+  Expected: a statement that style cannot establish authorship, then the editorial assessment: which passages lean on stock phrasing or scaffolding, which read well, and why. No full rewrite.
+- **Effective prose is left alone.**
+  Source: "The build failed because the cache key ignored the lockfile. We now include the lockfile hash in the key."
+  Expected: the text unchanged, a one-line note that it already works, and "Nothing flagged." Under "text only": the text, then "No changes needed." on its own line.
+
+## Finish every edit
+
+Compare the result with the original and check each of these: actors, actions, figures, timing, scope, certainty, attribution and commitments. Account for every factual detail in the result that was not in the source; each must come from context the user supplied, or it comes out.
+
+Then check for overcorrection. Were good sentences left alone? Did every substantive list item survive? Is the result still recognisably this author, rather than a new template? Did you add variety, opinion or brevity the piece did not need?
+
+Stop when the text is clear, faithful, useful and appropriate for its reader. Do not keep editing to eliminate every recognisable pattern.
