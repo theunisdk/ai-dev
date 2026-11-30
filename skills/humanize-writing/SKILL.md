@@ -62,7 +62,7 @@ If a rewrite that reads better would shift the meaning, choose the smaller fix o
 
 **Never invent** anecdotes, conversations, quotations, client outcomes, failures, metrics, citations or lived experience. Do not manufacture statements such as "I learned this the hard way." Do not replace an empty claim with an invented concrete one.
 
-**Missing detail.** If a real example or figure would help, name what is missing outside the finished text. Ask the user only when the gap prevents a faithful, useful edit.
+**Missing detail.** If a real example or figure would help, name what is missing outside the finished text (under "text only", leave it out; see *Assessment and editing*). Ask the user only when the gap prevents a faithful, useful edit.
 
 **Leave intact** quotations, technical identifiers, code, URLs, citations, required qualifications and disclosures, and precise notation.
 
@@ -165,7 +165,7 @@ Do not make every piece shorter, more opinionated or less structured by default.
 **Editing** (humanize, tighten, revise):
 
 - Return the revised text at the requested level of intervention: a light edit changes wording and leaves structure; a substantive rewrite may reorganise.
-- Respect "text only" and any requested format. Under "text only", return the text with no account. After it, on lines of their own, add only "No changes needed." when the text comes back unchanged, and any flag for a questionable fact or attribution, because dropping that would hide a fidelity risk. Other notes, such as a missing example, are left out. If a gap prevents a faithful, useful edit, ask before editing.
+- Respect "text only" and any requested format. Under "text only", return the text with no account. After it, on lines of their own, add only "No changes needed." when the text comes back unchanged, and any flag for a questionable fact or a questionable or missing attribution, because dropping that would hide a fidelity risk. Other notes, such as a missing example, are left out. If a gap prevents a faithful, useful edit, ask before editing.
 - Otherwise add only a brief, plain account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place. When nothing needs flagging, say "Nothing flagged."
 
 A clean passage does not need changes to justify the exercise. Say that it works and leave it; under "text only", the "No changes needed." line is that statement.
