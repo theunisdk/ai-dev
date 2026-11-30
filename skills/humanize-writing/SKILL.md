@@ -165,10 +165,10 @@ Do not make every piece shorter, more opinionated or less structured by default.
 **Editing** (humanize, tighten, revise):
 
 - Return the revised text at the requested level of intervention: a light edit changes wording and leaves structure; a substantive rewrite may reorganise.
-- Respect "text only" and any requested format. Under "text only", omit the account; if an unresolved gap would make the edit unfaithful, ask before editing.
+- Respect "text only" and any requested format. Under "text only", return the text alone, plus a single "No changes needed." line when it comes back unchanged; if an unresolved gap would make the edit unfaithful, ask before editing.
 - Otherwise add only a brief, plain account of significant changes, then the items flagged for the author: missing evidence or examples, questionable facts or attributions, and ambiguities you left in place. When nothing needs flagging, say "Nothing flagged."
 
-A clean passage does not need changes to justify the exercise. Say that it works and leave it.
+A clean passage does not need changes to justify the exercise. Say that it works and leave it; under "text only", the "No changes needed." line is that statement.
 
 ## Worked example
 
@@ -209,7 +209,7 @@ Each check pairs a source with the expected handling.
   Expected: a statement that style cannot establish authorship, then the editorial assessment: which passages lean on stock phrasing or scaffolding, which read well, and why. No full rewrite.
 - **Effective prose is left alone.**
   Source: "The build failed because the cache key ignored the lockfile. We now include the lockfile hash in the key."
-  Expected: no changes, and a one-line note that it already works.
+  Expected: no changes, and a one-line note that it already works (under "text only": the text plus "No changes needed.").
 
 ## Finish every edit
 
