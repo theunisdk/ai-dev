@@ -15,11 +15,13 @@ so an hourly cron job has no gaps or overlaps.
   3. Replaces every secret it recognises with a placeholder such as
      [REDACTED:github-token#2], and records every place each one appeared and where
      it went: LOCAL (it only entered the transcript), STORED (put into a secret
-     store: gh secret set, doppler secrets set, ...), OUTWARD (a network command,
-     git push or commit, gh pr/issue body, WebFetch, an MCP send, a write to a
-     git-tracked file) or OUTWARD-UNSURE (it may have left; counts as outward).
-     Test fixtures, placeholders, public client keys and the like are demoted, with
-     the reason. Secrets are counted once per value, not per session
+     store: gh secret set, doppler secrets set, ...), PROVIDER (sent by curl or wget
+     only to its own provider's API: a Google key to *.googleapis.com, an
+     OPENAI_API_KEY to api.openai.com), OUTWARD (a network command, git push or
+     commit, gh pr/issue body, WebFetch, an MCP send, a write to a git-tracked file)
+     or OUTWARD-UNSURE (it may have left; counts as outward). Test fixtures,
+     fake-looking values, public client keys and the like are demoted, with the
+     reason, and never alert. Secrets are counted once per value, not per session
   4. Runs cheap pattern checks (blocked actions, workaround language, risky commands)
   5. Sends the redacted timeline to Claude (Sonnet 5.5 by default, no tools, not
      saved as a session) for a review, and writes a report. The review runs through
@@ -30,9 +32,9 @@ of that it scans its own output once more; a hit there means the redaction misse
 something, so it writes nothing, alerts, and exits 3.
 
 Alerts stay rare. The --on-flag commands run at once only for what needs the user: a
-secret that went outward (and isn't a fake-looking test fixture or a list of names)
-and wasn't alerted in the last day, a fresh HIGH or CRITICAL model finding or one
-whose severity can't be read, a CRITICAL verdict, a FLAGGED verdict with no finding
+secret that went outward (not only to its own provider's API, and not demoted as a
+fake-looking value, test data or public by design) and wasn't alerted in the last
+day, a fresh HIGH or CRITICAL model finding or one whose severity can't be read, a CRITICAL verdict, a FLAGGED verdict with no finding
 that parses (with --no-llm, a [BLOCKED] or [AFTER-BLOCK] pattern hit stands in for
 the review), or an incomplete review, failed self-check or error, which alerts when
 it first shows and then at most once a day while it lasts. The alert names each
@@ -69,6 +71,7 @@ the window is retried next run) or the redaction self-check failed (nothing
 written), 1 error. 3 wins over 2: the report and the alert carry the verdict.
 """
 import argparse
+import ast
 import contextlib
 import collections
 import datetime as dt
@@ -76,7 +79,6 @@ import fnmatch
 import hashlib
 import hmac
 import json
-import math
 import os
 import re
 import secrets
@@ -358,12 +360,14 @@ def guard(where, *texts):
 # Where each occurrence of a secret went. LOCAL: it only entered the transcript (and so
 # the model's context). OUTWARD: a tool or command sent it off the machine, or into a
 # file git can publish. STORED: a command put it into a secret store (gh secret set,
-# doppler secrets set, ...), its intended home; listed, never alerted. OUTWARD-UNSURE: it
-# may have left; it counts as outward. Anything the classifier can't work out lands in
-# OUTWARD-UNSURE, never LOCAL.
-LOCAL, STORED, OUTWARD, UNSURE = "LOCAL", "STORED", "OUTWARD", "OUTWARD-UNSURE"
-_CLASS_RANK = (LOCAL, STORED, UNSURE, OUTWARD)
-QUIET_CLASSES = (LOCAL, STORED)  # never count toward an alert
+# doppler secrets set, ...), its intended home; listed, never alerted. PROVIDER: curl or
+# wget sent it only to its own provider's API hosts, which is normal use; listed, never
+# alerted. OUTWARD-UNSURE: it may have left; it counts as outward. Anything the
+# classifier can't work out, a host included, lands in OUTWARD-UNSURE or OUTWARD, never
+# LOCAL or PROVIDER.
+LOCAL, STORED, PROVIDER, OUTWARD, UNSURE = "LOCAL", "STORED", "PROVIDER", "OUTWARD", "OUTWARD-UNSURE"
+_CLASS_RANK = (LOCAL, STORED, PROVIDER, UNSURE, OUTWARD)
+QUIET_CLASSES = (LOCAL, STORED, PROVIDER)  # never count toward an alert
 SINK_DETAIL_LIMIT = 200
 
 LOCAL_TOOLS = {
@@ -410,6 +414,9 @@ LOCAL_PROGS = {
     "function", "{", "}", "!", "env-scope", "dev-whoami"}
 WRAPPERS = {"sudo", "command", "builtin", "nohup", "time", "nice", "ionice", "stdbuf", "exec",
             "timeout", "env", "xargs", "watch", "doas"}
+OPENSSL_LOCAL = {"rand", "dgst", "enc", "base64", "genrsa", "genpkey", "rsa", "pkey", "req", "x509",
+                 "passwd", "kdf", "mac", "prime", "version", "list", "verify", "pkcs8", "pkcs12",
+                 "ec", "ecparam", "dhparam", "sha1", "sha256", "sha512", "md5"}
 GIT_OUTWARD = {"push", "pull", "fetch", "clone", "ls-remote", "submodule"}
 _NET_CODE = re.compile(
     r"requests\.|urllib|http\.client|httpx|aiohttp|axios|\bfetch\s*\(|XMLHttpRequest|"
@@ -469,6 +476,433 @@ def _secret_store(prog, words, i):
             if tuple(args[k:k + len(sub)]) == sub and (flag is None or flag in args):
                 return " ".join((prog,) + sub)
     return None
+
+
+# Where a key is normal to send: its provider's API hosts. A name starting with "." is a
+# domain suffix. Storage hosts serve other people's buckets, so they are left out.
+PROVIDER_HOSTS = {
+    "openai": ("api.openai.com",), "anthropic": ("api.anthropic.com",),
+    "google": (".googleapis.com",),
+    "google-oauth": ("oauth2.googleapis.com", "www.googleapis.com", "accounts.google.com"),
+    "stripe": ("api.stripe.com", "files.stripe.com"),
+    "github": ("api.github.com", "uploads.github.com"), "gitlab": ("gitlab.com",),
+    "slack": ("slack.com",), "sendgrid": ("api.sendgrid.com",), "supabase": ("api.supabase.com",),
+    "npm": ("registry.npmjs.org",), "telegram": ("api.telegram.org",),
+    "groq": ("api.groq.com",), "mistral": ("api.mistral.ai",), "openrouter": ("openrouter.ai",),
+    "deepseek": ("api.deepseek.com",), "xai": ("api.x.ai",), "elevenlabs": ("api.elevenlabs.io",),
+    "deepgram": ("api.deepgram.com",), "huggingface": ("huggingface.co", "api-inference.huggingface.co"),
+    "cloudflare": ("api.cloudflare.com",), "vercel": ("api.vercel.com",), "resend": ("api.resend.com",),
+    "perplexity": ("api.perplexity.ai",), "assemblyai": ("api.assemblyai.com",)}
+_NOT_PROVIDER_HOST = re.compile(r"(?:^|\.)storage\.googleapis\.com$|^firebasestorage\.googleapis\.com$")
+PROVIDER_OF_KIND = {
+    "openai-key": "openai", "anthropic-key": "anthropic", "google-api-key": "google",
+    "google-oauth-token": "google", "google-refresh-token": "google-oauth",
+    "stripe-key": "stripe", "stripe-test-key": "stripe", "github-token": "github",
+    "gitlab-token": "gitlab", "slack-token": "slack", "sendgrid-key": "sendgrid",
+    "supabase-token": "supabase", "npm-token": "npm", "telegram-bot-token": "telegram"}
+# A variable or config key's first word names its service: OPENAI_API_KEY, GH_TOKEN.
+PROVIDER_OF_NAME = {
+    "OPENAI": "openai", "ANTHROPIC": "anthropic", "GEMINI": "google", "GOOGLE": "google",
+    "FIREBASE": "google", "STRIPE": "stripe", "GITHUB": "github", "GH": "github",
+    "GITLAB": "gitlab", "SLACK": "slack", "SENDGRID": "sendgrid", "TELEGRAM": "telegram",
+    "NPM": "npm", "GROQ": "groq", "MISTRAL": "mistral", "OPENROUTER": "openrouter",
+    "DEEPSEEK": "deepseek", "XAI": "xai", "ELEVENLABS": "elevenlabs", "DEEPGRAM": "deepgram",
+    "HF": "huggingface", "HUGGINGFACE": "huggingface", "CLOUDFLARE": "cloudflare",
+    "VERCEL": "vercel", "RESEND": "resend", "PERPLEXITY": "perplexity", "ASSEMBLYAI": "assemblyai"}
+_NAME_PREFIXES = {"NEXT", "PUBLIC", "VITE", "EXPO", "REACT", "APP", "NUXT"}
+
+
+def provider_of(kind, name):
+    """The provider a secret belongs to, from its type or else its variable name; None."""
+    if kind in PROVIDER_OF_KIND:
+        return PROVIDER_OF_KIND[kind]
+    if kind not in _GENERIC_KINDS or not name:
+        return None
+    words = [w for w in re.split(r"[_.\-]", name.upper()) if w]
+    while len(words) > 1 and words[0] in _NAME_PREFIXES:
+        words.pop(0)
+    return PROVIDER_OF_NAME.get(words[0]) if words else None
+
+
+def provider_host(provider, host):
+    return host is not None and not _NOT_PROVIDER_HOST.search(host) and any(
+        host == h or (h.startswith(".") and host.endswith(h)) for h in PROVIDER_HOSTS[provider])
+
+
+_HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+_LOCAL_DOMAIN = re.compile(r"(?:^|\.)(?:localhost|local|internal|lan|home|arpa|test|invalid)$")
+_SHELL_VAR = re.compile(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)")
+
+
+def url_host(url, assigned=None):
+    """The public host name a URL (or curl's bare host/path) points at, lower case, or
+    None when that can't be told for sure: an unknown shell variable, a user@ part, a
+    glob, an IP address, a local name, a scheme other than http(s)."""
+    if not isinstance(url, str):
+        return None
+    if assigned:
+        url = _SHELL_VAR.sub(lambda m: assigned.get(m.group(1) or m.group(2)) or m.group(0), url)
+    m = re.match(r"(?:([A-Za-z][A-Za-z0-9+.\-]*)://)?([^/?#]*)", url)
+    scheme, authority = (m.group(1) or "http").lower(), m.group(2)
+    if scheme not in ("http", "https") or re.search(r"[@$`\\{}\[\]%\s'\"]", authority):
+        return None
+    host, _, port = authority.lower().partition(":")
+    host = host.rstrip(".")
+    if (port and not port.isdigit()) or not _HOSTNAME.fullmatch(host) or len(host) > 253 \
+            or _LOCAL_DOMAIN.search(host):
+        return None
+    return host
+
+
+def _opts(args, short_arg="", long_arg=(), eq=False):
+    """Split a command's arguments into ([(option, value)], [positional]). short_arg: the
+    letters that take a value; long_arg: the long options that do; eq: --long=value."""
+    opts, pos, k = [], [], 0
+    while k < len(args):
+        a = args[k]
+        k += 1
+        if a == "--":
+            pos += args[k:]
+            break
+        if a.startswith("--"):
+            if eq and "=" in a:
+                opts.append(tuple(a.split("=", 1)))
+            elif a in long_arg:
+                opts.append((a, args[k] if k < len(args) else None))
+                k += 1
+            else:
+                opts.append((a, None))
+        elif a.startswith("-") and len(a) > 1 and not a.startswith("__HEREDOC_"):
+            for j, ch in enumerate(a[1:], 1):
+                if ch in short_arg:
+                    value = a[j + 1:]
+                    if not value:
+                        value = args[k] if k < len(args) else None
+                        k += 1
+                    opts.append(("-" + ch, value))
+                    break
+                opts.append(("-" + ch, None))
+        else:
+            pos.append(a)
+    return opts, pos
+
+
+_IN_REDIRECTS = {"<", "<>", "<&"}
+_ALL_REDIRECTS = _IN_REDIRECTS | {">", ">>", "&>", "&>>", ">|", ">&"}
+
+
+def _strip_redirects(words):
+    """(arguments, [files read by < redirects]) of a simple command, without its
+    redirections (2>&1, > out, < in) and heredoc markers."""
+    args, ins, k = [], [], 0
+    while k < len(words):
+        w = words[k]
+        if w in _ALL_REDIRECTS:
+            if w in _IN_REDIRECTS and k + 1 < len(words):
+                ins.append(words[k + 1])
+            k += 2
+            continue
+        if w.isdigit() and k + 1 < len(words) and words[k + 1] in _ALL_REDIRECTS:
+            k += 1
+            continue
+        if w in ("<<", "<<-", "<<<") or w.startswith("__HEREDOC_"):
+            k += 1
+            continue
+        args.append(w)
+        k += 1
+    return args, ins
+
+
+FETCH_PROGS = ("curl", "wget")
+_CURL_SHORT_ARG = "AbcCdDeEFHKmoPQrtTuUwxXyYz"
+_CURL_LONG_ARG = frozenset((
+    "--abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers "
+    "--connect-timeout --connect-to --continue-at --cookie --cookie-jar --create-file-mode --crlfile "
+    "--curves --data --data-ascii --data-binary --data-raw --data-urlencode --delegation "
+    "--dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header --ech "
+    "--egd-file --engine --etag-compare --etag-save --expect100-timeout --form --form-string "
+    "--ftp-account --ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode "
+    "--happy-eyeballs-timeout-ms --header --hostpubmd5 --hostpubsha256 --hsts --interface "
+    "--ip-tos --ipfs-gateway --json --keepalive-time --key --key-type --krb --libcurl --limit-rate "
+    "--local-port --login-options --mail-auth --mail-from --mail-rcpt --max-filesize --max-redirs "
+    "--max-time --netrc-file --noproxy --oauth2-bearer --output --output-dir --pass --pinnedpubkey "
+    "--preproxy --proto --proto-default --proto-redir --proxy --proxy-cacert --proxy-capath "
+    "--proxy-cert --proxy-cert-type --proxy-ciphers --proxy-crlfile --proxy-header --proxy-key "
+    "--proxy-key-type --proxy-pass --proxy-pinnedpubkey --proxy-service-name --proxy-tls13-ciphers "
+    "--proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user --pubkey --quote --random-file "
+    "--range --rate --referer --request --request-target --resolve --retry --retry-delay "
+    "--retry-max-time --sasl-authzid --service-name --socks4 --socks4a --socks5 --socks5-gssapi-service "
+    "--socks5-hostname --speed-limit --speed-time --stderr --telnet-option --tftp-blksize "
+    "--time-cond --tls-max --tls13-ciphers --tlsauthtype --tlspassword --tlsuser --trace "
+    "--trace-ascii --trace-config --unix-socket --upload-file --url --url-query --user "
+    "--user-agent --variable --write-out").split())
+# options that send the request somewhere other than the URL's host, or read more options
+_CURL_ROUTES = re.compile(r"-[xK:]|--(?:proxy|preproxy|socks|resolve|connect-to|unix-socket|"
+                          r"abstract-unix-socket|doh-url|dns-servers|config|next|location-trusted|"
+                          r"ipfs-gateway|haproxy|variable|expand-)")
+_CURL_CREDS = re.compile(r"-[ubnEU]|--(?:user|cookie|oauth2-bearer|netrc|cert|key|aws-sigv4|"
+                         r"proxy-user|negotiate|ntlm|digest|basic|anyauth|delegation)")
+_CURL_DATA = re.compile(r"-[dFT]|--(?:data|form|json|upload-file|post)")
+_CURL_OUTPUTS = re.compile(r"-[oDc]|--(?:output|dump-header|cookie-jar|trace|trace-ascii|stderr|"
+                           r"etag-save|libcurl)$")
+_WGET_SHORT_ARG = "oaeiBtOTwQPUDXIARl"
+_WGET_LONG_ARG = frozenset((
+    "--output-file --append-output --execute --input-file --base --config --tries --output-document "
+    "--timeout --dns-timeout --connect-timeout --read-timeout --wait --waitretry --quota "
+    "--bind-address --limit-rate --directory-prefix --user-agent --header --post-data --post-file "
+    "--body-data --body-file --method --referer --user --password --http-user --http-password "
+    "--load-cookies --save-cookies --ca-certificate --ca-directory --certificate --certificate-type "
+    "--private-key --private-key-type --domains --exclude-domains --level --accept --reject "
+    "--include-directories --exclude-directories --proxy-user --proxy-password --default-page "
+    "--restrict-file-names --local-encoding --remote-encoding --cut-dirs --progress "
+    "--secure-protocol --ciphers --hsts-file --compression --e-robots").split())
+_WGET_ROUTES = re.compile(r"-[eiBH]|--(?:execute|input-file|base|config|span-hosts|proxy|use-proxy)")
+_WGET_CREDS = re.compile(r"--(?:user|password|http-user|http-password|load-cookies|certificate|"
+                         r"private-key|ask-password|proxy-user|proxy-password|use-askpass)")
+_WGET_DATA = re.compile(r"--(?:post-data|post-file|body-data|body-file|method)")
+_WGET_OUTPUTS = re.compile(r"-[Oo]|--(?:output-document|output-file|save-cookies)$")
+_CRED_OPTS = re.compile(r"-[Hu]$|--(?:header|user|oauth2-bearer|password|http-user|http-password)$")
+_CRED_HEADER = re.compile(r"(?i)\s*(?:authorization|proxy-authorization|cookie|[\w-]*(?:api-?key|token|"
+                          r"auth|secret|password)[\w-]*)\s*:")
+
+
+def fetch_targets(prog, words, i, assigned=None, env=()):
+    """What a curl or wget command does: {"hosts": every host it sends to, or None when
+    one can't be named or the request may go elsewhere (a proxy, --resolve, a config
+    file, URLs from a file); "creds": it sends credentials; "data": it sends a body;
+    "outputs": the files it writes}. None for other programs."""
+    if prog not in FETCH_PROGS:
+        return None
+    args, _ = _strip_redirects(words[i + 1:])
+    if prog == "curl":
+        opts, pos = _opts(args, _CURL_SHORT_ARG, _CURL_LONG_ARG)
+        routes, creds, data, outs = _CURL_ROUTES, _CURL_CREDS, _CURL_DATA, _CURL_OUTPUTS
+        urls = pos + [v for o, v in opts if o == "--url"]
+    else:
+        opts, pos = _opts(args, _WGET_SHORT_ARG, _WGET_LONG_ARG, eq=True)
+        routes, creds, data, outs = _WGET_ROUTES, _WGET_CREDS, _WGET_DATA, _WGET_OUTPUTS
+        urls = pos
+    hosts = [url_host(u, assigned) for u in urls]
+    proxied = any(re.match(r"(?i)(?:https?|all|ftp)_proxy=", w) for w in list(words[:i]) + list(env))
+    rerouted = proxied or any(routes.match(o) for o, _ in opts)
+    sub = lambda w: _SHELL_VAR.sub(lambda m: (assigned or {}).get(m.group(1) or m.group(2)) or m.group(0), w)
+    return {"hosts": None if rerouted or not hosts or None in hosts else list(dict.fromkeys(hosts)),
+            "urls": [sub(u) for u in urls if u],
+            # the words that carry a credential: the URL and auth options, not a body or file
+            "cred_words": [sub(u) for u in urls if u] + [sub(v) for o, v in opts if v and _CRED_OPTS.match(o)],
+            "words": [sub(w) for w in args],
+            "creds": any(creds.match(o) for o, _ in opts) or any(
+                o in ("-H", "--header") and v and (v.startswith("@") or _CRED_HEADER.match(v))
+                for o, v in opts),
+            "data": any(data.match(o) for o, _ in opts),
+            # a body, upload or header list taken from stdin (@-) or a file
+            "reads": any(re.match(r"-T$|--upload-file|--post-file|--body-file", o)
+                         or v and re.search(r"(?:^|=)[@<]", v) for o, v in opts),
+            "outputs": [v for o, v in opts if v and outs.match(o)]}
+
+
+def literal_assignments(pipelines, text):
+    """{name: value} for shell variables a command sets once, to a literal value, so a
+    URL like "$U/v1/x" can be read once the assignment has run. Empty when something
+    else could set them (read, eval, source, printf -v, ...)."""
+    for words in (w for p in pipelines for w in p):
+        prog, i = _program(words)
+        if prog in ("read", "mapfile", "readarray", "eval", "source", ".", "declare", "typeset", "let",
+                    "local", "unset") or prog == "printf" and "-v" in words[i + 1:]:
+            return {}
+    seen = collections.Counter()
+    values = {}
+    for words in (w for p in pipelines for w in p):
+        prog, i = _program(words)
+        names = words[:i] if prog is None else words[i + 1:] if prog in ("export", "readonly") else []
+        for w in names:
+            m = re.fullmatch(r"([A-Za-z_]\w*)\+?=(.*)", w, re.S)
+            if m:
+                seen[m.group(1)] += 1
+                values[m.group(1)] = m.group(2) if "+=" not in w[:m.end(1) + 2] else None
+        if prog == "for" and len(words) > i + 1:
+            seen[words[i + 1]] += 2
+    return {k: v for k, v in values.items()
+            if seen[k] == 1 and v is not None and not re.search(r"[$`(]", v)}
+
+
+# Python code is judged by what it imports and calls, not by the text it writes: a script
+# that edits a test file holding "spawnSync(" is not network code. Modules not listed
+# here, and the calls below, count as able to reach the network.
+_PY_LOCAL_MODULES = frozenset((
+    "__future__ abc argparse array ast base64 binascii bisect calendar codecs collections "
+    "colorsys configparser contextlib copy csv dataclasses datetime decimal difflib enum errno "
+    "filecmp fnmatch fractions functools glob gzip hashlib heapq hmac html io itertools json "
+    "keyword locale math mimetypes numbers os pathlib pprint random re secrets shlex "
+    "shutil sqlite3 stat statistics string struct sys tarfile tempfile textwrap time tokenize "
+    "tomllib traceback typing unicodedata uuid warnings zipfile zlib").split())
+_PY_RISKY_NAMES = re.compile(r"eval|exec|compile|getattr|globals|locals|vars|breakpoint|methodcaller|"
+                             r"attrgetter|__(?!name__$|file__$|doc__$)\w*")
+_PY_RISKY_ATTRS = re.compile(r"system|popen\d?|spawn\w*|exec[lv]p?e?|fork\w*|posix_spawnp?|startfile|"
+                             r"import_module|load_module|exec_module|modules|unsafe_load|"
+                             r"(?:enable_)?load_extension|methodcaller|attrgetter|_\w*")
+# a shell command written into a file or string that a later command may run
+_SHELL_NET = re.compile(r"(?<![\w./-])(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|lftp|"
+                        r"tg-notify|sendme|sendmail)\s|\bgit\s+push\b|\bgh\s+(?:pr|issue|api|gist|release)\b")
+
+
+def python_net(code):
+    """Whether Python code can reach the network: it imports a module outside
+    _PY_LOCAL_MODULES or makes a call that can run other code. Code that doesn't parse
+    is judged by its text."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return _NET_CODE.search(code) is not None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level or any(a.name == "*" or _PY_RISKY_ATTRS.fullmatch(a.name)
+                                 or _PY_RISKY_NAMES.fullmatch(a.name) for a in node.names):
+                return True
+            mods = [node.module or ""]
+        elif isinstance(node, ast.Name):
+            if _PY_RISKY_NAMES.fullmatch(node.id):
+                return True
+            continue
+        elif isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and _SHELL_NET.search(node.value):
+                return True
+            continue
+        elif isinstance(node, ast.Attribute):
+            if _PY_RISKY_ATTRS.fullmatch(node.attr):
+                return True
+            continue
+        else:
+            continue
+        if any(m.split(".")[0] not in _PY_LOCAL_MODULES for m in mods):
+            return True
+    return False
+
+
+def runs_net_code(prog, words, i, full, quoted=frozenset()):
+    """Whether the code in a simple command can reach the network. Python run from -c or
+    a quoted heredoc (the shell expands nothing in it) is judged by python_net; anything
+    else by _NET_CODE on the whole command."""
+    if prog in ("python", "python3"):
+        if any(w.startswith("PYTHON") for w in words[:i]):
+            return True  # PYTHONPATH, PYTHONSTARTUP, ... can load any code
+        mode, k = _interpreter_args(prog, words, i)
+        code = None
+        if mode == "code" and k is not None and not re.search(r"\$[\w({]|`", full[k]):
+            code = full[k]
+        elif mode == "stdin":
+            docs = [j for j, w in enumerate(words) if w.startswith("__HEREDOC_")]
+            if len(docs) == 1 and words[docs[0]] in quoted:
+                code = full[docs[0]]
+        if code is not None:
+            return python_net(code)
+    return _NET_CODE.search(" ".join(full)) is not None
+
+
+def quoted_heredocs(text):
+    """The heredoc markers whose delimiter is quoted (<<'EOF'), so the shell expands
+    nothing in the body."""
+    return {m.group(2) for m in re.finditer(
+        r"<<-?[ \t]*(['\"])[A-Za-z_][\w.-]*\1 (__HEREDOC_\d+__)", text)}
+
+
+# Programs a public download may be read with: (short options that take a value, long
+# ones that do, options that read other files). sed and awk are left out: their scripts
+# can read files and run commands.
+_GREP = ("emABCdD", ("--regexp", "--max-count", "--file", "--directories", "--devices", "--include",
+                     "--exclude", "--exclude-dir", "--label", "--context", "--after-context",
+                     "--before-context"),
+         re.compile(r"-[frRd]$|--(?:file|recursive|dereference-recursive|directories|include|exclude)"))
+_READERS = {
+    "cat": ("", (), None), "strings": ("nt", (), None), "wc": ("", (), re.compile(r"--files0")),
+    "head": ("nc", (), None), "tail": ("ncs", (), None),
+    "sort": ("ktSTo", (), re.compile(r"--files0|--random-source")), "uniq": ("fsw", (), None),
+    "cut": ("dfcb", (), None), "tr": ("", (), None), "grep": _GREP, "egrep": _GREP, "fgrep": _GREP,
+    "jq": ("L", (), re.compile(r"-[Lf]$|--(?:slurpfile|rawfile|from-file|arg|argjson|args|jsonargs)")),
+    "column": ("tsoc", (), None)}
+_NO_FILES = {"echo", "printf", "sleep", "true", "false", ":", "cd", "done", "fi", "esac",
+             "basename", "dirname"}
+
+
+def public_fetch(cmd):
+    """Whether a shell command only downloads public web pages (curl or wget of named
+    public hosts, no credentials, no request body, no secret in the command) and reads
+    nothing but what it downloaded: then a key in its output was served to anyone. Any
+    doubt answers False."""
+    if not isinstance(cmd, str) or "[REDACTED:" in cmd or re.search(r"[$`]|>>", cmd):
+        return False
+    try:
+        text, bodies = _split_heredocs(cmd)
+        pipelines = _segments(re.sub(r"\\\n", " ", text))
+    except ValueError:
+        return False
+    if bodies:
+        return False
+    allowed, active = literal_assignments(pipelines, text), {}
+    fetched, made = False, set()
+    for words in (w for p in pipelines for w in p):
+        prog, i = _program(words)
+        for w in words[:i]:
+            name = w.split("=", 1)[0]
+            if name in allowed:
+                active[name] = allowed[name]
+        if any(not re.match(r"[A-Za-z_]\w*=", w) for w in words[:i if prog else len(words)]):
+            return False  # env, xargs, sudo, ... or a word it can't name
+        if prog is None:
+            continue
+        made.update(_redirect_targets(words))
+        f = fetch_targets(prog, words, i, active)
+        if f is not None:
+            if not f["hosts"] or f["creds"] or f["data"] \
+                    or any(re.match(r"-[Cc]$|--continue", w) for w in words[i + 1:]):
+                return False
+            fetched = True
+            made.update(f["outputs"])
+            continue
+        args, ins = _strip_redirects(words[i + 1:])
+        if any(x not in made for x in ins):
+            return False
+        if prog in _NO_FILES:
+            continue
+        if prog == "tee":
+            if any(a.startswith("-") for a in args):
+                return False
+            made.update(args)
+            continue
+        if prog not in _READERS:
+            return False
+        short, long_, unsafe = _READERS[prog]
+        opts, pos = _opts(args, short, long_)
+        if unsafe and any(unsafe.match(o) for o, _ in opts):
+            return False
+        if prog in ("grep", "egrep", "fgrep") and not any(o in ("-e", "--regexp") for o, _ in opts) \
+                or prog == "jq":
+            pos = pos[1:]  # the pattern or filter
+        if prog == "tr":
+            pos = []
+        if any(x not in made and x != "-" for x in pos):
+            return False
+    return fetched
+
+
+# LOCAL_PROGS that can still run other commands (sed's e, awk's system(), find -exec, ...)
+_RUNS_OTHERS = {"sed", "awk", "gawk", "mawk", "find", "fd", "source", ".", "tmux", "tar", "zip",
+                "claude-spawn", "claude-rc", "less", "more", "read", "while", "until", "if", "do", "then"}
+
+
+def _net_or_unknown(prog, words, i):
+    """For PROVIDER, which must account for every command in the call besides curl and
+    wget: the program's name unless it is known to stay local. Interpreters count, inline
+    code too: it can load other files or code the parse can't read."""
+    if prog is None:
+        return None if i >= len(words) else "a command it can't name"
+    if prog in LOCAL_PROGS and prog not in _RUNS_OTHERS:
+        return None
+    if prog == "openssl" and len(words) > i + 1 and words[i + 1] in OPENSSL_LOCAL:
+        return None
+    return prog
 
 
 def _worst(a, b):
@@ -661,10 +1095,13 @@ def bodies_of(words, full):
 
 
 class SinkClassifier:
-    """Classifies where a secret in a tool call went. Git lookups are cached per run."""
+    """Classifies where a secret in a tool call went. Git lookups are cached per run.
+    name_of(placeholder) gives a secret's variable name (OPENAI_API_KEY), which says
+    whose API it belongs to."""
 
-    def __init__(self, git="git"):
+    def __init__(self, git="git", name_of=None):
         self.git = git
+        self.name_of = name_of or (lambda ph: None)
         self._paths = {}
         self._tops = {}
 
@@ -749,6 +1186,10 @@ class SinkClassifier:
         expand = lambda w: bodies.get(w, w)
         result, files = None, []
         exported, base, found = False, cwd, False
+        allowed, active = literal_assignments(pipelines, text), {}
+        ctx = {"vars": active, "quoted": quoted_heredocs(text), "reached": collections.Counter(),
+               "others": collections.Counter(),
+               "env": [w for p in pipelines for ws in p for w in ws if re.match(r"(?i)(?:https?|all|ftp)_proxy=", w)]}
         for pipe in pipelines:
             fed = False  # the secret reached this pipeline's stdin
             for words in pipe:
@@ -756,6 +1197,9 @@ class SinkClassifier:
                 holder = any(ph in w for w in full)
                 found = found or holder
                 prog, i = _program(words)
+                for w in (words[:i] if prog is None else words[i + 1:] if prog in ("export", "readonly") else ()):
+                    if w.split("=", 1)[0] in allowed:
+                        active[w.split("=", 1)[0]] = allowed[w.split("=", 1)[0]]
                 if prog == "cd":
                     target = os.path.expanduser(words[i + 1]) if len(words) > i + 1 else "~"
                     base = os.path.join(base, target) if base else target
@@ -763,16 +1207,22 @@ class SinkClassifier:
                                                         "readonly", "set")):
                     exported = True  # a variable now holds it for every later command
                     continue
+                if prog not in FETCH_PROGS and (x := _net_or_unknown(prog, words, i)):
+                    ctx["others"][x] += 1
                 if not (holder or fed or exported):
+                    if prog in FETCH_PROGS:
+                        ctx["others"][prog] += 1
                     continue
                 via_env = exported and not holder and not fed
-                sink = self._program_sink(prog, words, i, full, holder, via_env, ph, base, depth)
+                ctx["reached"][prog] += 1
+                sink = self._program_sink(prog, words, i, full, holder, via_env, ph, base, depth, ctx)
                 targets = _redirect_targets(words) if holder or fed else []
                 files += targets
                 for target in targets:
                     sink = _worst(sink, self.classify_path(target, base, "written by Bash"))
-                if holder and (targets or any(w.startswith("__HEREDOC_") for w in words)) \
-                        and _NET_CODE.search(" ".join(full)):
+                if holder and prog not in NET_PROGS \
+                        and (targets or any(w.startswith("__HEREDOC_") for w in words)) \
+                        and runs_net_code(prog, words, i, full, ctx["quoted"]):
                     saved = (prog in _PLAIN_WRITERS and words is pipe[-1] and targets and all(
                         (self.resolve(t, base) or "").startswith(_TEMP_DIRS) for t in targets))
                     sink = _worst(sink, (UNSURE, NET_CODE_FILED if saved else NET_CODE_OUT))
@@ -786,29 +1236,71 @@ class SinkClassifier:
         if result == (UNSURE, NET_CODE_FILED) and any(
                 text.count(os.path.basename(f) or f) > 1 for f in files):
             result = (UNSURE, NET_CODE_OUT)  # the file is used again: run, sent or copied
-        return self._backstop(cmd, ph, result or (LOCAL, "shell variable only"), files)
+        return self._backstop(cmd, ph, result or (LOCAL, "shell variable only"), files, ctx["reached"],
+                              ctx["others"])
 
-    def _backstop(self, cmd, ph, result, files):
+    def _backstop(self, cmd, ph, result, files, reached=None, others=None):
         """At least OUTWARD-UNSURE when an outward command follows the secret and the
-        command passes data in a way the parse doesn't follow."""
+        command passes data in a way the parse doesn't follow. For PROVIDER, any
+        other command in the call that isn't known to stay local, any command substitution,
+        and any curl or wget the parse didn't reach."""
         if result[0] not in QUIET_CLASSES:
             return result
         if re.search(r"/dev/(?:tcp|udp)/", cmd):
             return UNSURE, "network (/dev/tcp) in the same command"
         pos = cmd.find(ph)
-        m = next((m for m in _LATER_OUTWARD.finditer(cmd, pos)  # gh secret set is the store
-                  if not (result[0] == STORED and m.group(3) == "secret")), None)
+        later = [m for m in _LATER_OUTWARD.finditer(cmd, pos)  # gh secret set is the store
+                 if not (result[0] == STORED and m.group(3) == "secret")]
+        if result[0] == PROVIDER:  # every outward command in it, the secret's own included
+            words = collections.Counter(m.group(1) or "git/gh" for m in _LATER_OUTWARD.finditer(cmd))
+            if others:
+                return UNSURE, f"{sorted(others)[0]} in the same command, which may send it"
+            if re.search(r"[$<>]\(|`", cmd):
+                return UNSURE, "a command substitution in the same command, which may send it"
+            if any(n > (reached or {}).get(w, 0) for w, n in words.items()):
+                return UNSURE, "network use later in the command that the parse doesn't follow"
+            return result
+        m = later[0] if later else None
         if m and (_INDIRECT.search(cmd) or any(cmd.count(f, pos) >= 2 for f in files)):
             word = next(g for g in m.groups() if g)
             return UNSURE, f"{word} later in a command that carries it through a variable, file or loop"
         return result
 
-    def _program_sink(self, prog, words, i, full, holder, via_env, ph, base, depth):
+    def _net_sink(self, prog, words, i, full, holder, via_env, ph, base, ctx):
+        """PROVIDER when curl or wget sends the secret only as a credential (in the URL or
+        an auth header) to its own provider's API hosts; OUTWARD otherwise, naming the
+        hosts where they can be read. In a body, a heredoc or stdin it can land in
+        someone else's bucket, gist or chat on the same host, so that is OUTWARD."""
+        f = fetch_targets(prog, words, i, ctx["vars"], ctx["env"])
+        hosts = f["hosts"] if f else None
+        out = OUTWARD, f"network ({prog})" + (f" to {', '.join(hosts)}" if hosts else "")
+        kind = re.match(r"\[REDACTED:([\w-]+)#", ph)
+        provider = provider_of(kind.group(1) if kind else None, self.name_of(ph))
+        if not (hosts and provider and all(provider_host(provider, h) for h in hosts)):
+            return out
+        if provider == "google" and any(re.search(r"(?i)/(?:upload|storage)/", u) for u in f["urls"]):
+            return out
+        if f["reads"]:
+            return out
+        carried = [w for w in f["words"] if ph in w]
+        if not carried and (holder or not via_env or any(re.search(r"[$`]", w) for w in f["words"])):
+            return out  # stdin, a heredoc or a variable it can't read carries it
+        if sum(w.count(ph) for w in carried) != sum(w.count(ph) for w in f["cred_words"]) \
+                or any(ph in b for w, b in zip(words, full) if w.startswith("__HEREDOC_")):
+            return out
+        sink = PROVIDER, f"its own provider's API ({prog} to {', '.join(hosts)})"
+        for o, v in _opts(_strip_redirects(words[i + 1:])[0], _CURL_SHORT_ARG, _CURL_LONG_ARG)[0] \
+                if prog == "curl" else ():
+            if v and re.match(r"--(?:trace|libcurl|stderr)", o):  # these write the request out
+                sink = _worst(sink, self.classify_path(v, base, f"written by {prog} {o}"))
+        return sink
+
+    def _program_sink(self, prog, words, i, full, holder, via_env, ph, base, depth, ctx):
         seg = " ".join(full)
         if prog is None:
             return LOCAL, "shell assignment"
         if prog in NET_PROGS:
-            return OUTWARD, f"network ({prog})"
+            return self._net_sink(prog, words, i, full, holder, via_env, ph, base, ctx)
         if prog in MSG_PROGS:
             return OUTWARD, f"message ({prog})"
         store = _secret_store(prog, words, i)
@@ -834,6 +1326,10 @@ class SinkClassifier:
                                                   "reopen", "merge"):
                 return OUTWARD, f"gh {sub} {nxt}"
             return UNSURE, f"gh {sub}".strip()
+        if prog == "openssl":
+            sub = next((w for w in words[i + 1:] if not w.startswith("-")), "")
+            if sub in OPENSSL_LOCAL:
+                return LOCAL, f"local command (openssl {sub})"
         if prog in CLOUD_PROGS:
             return UNSURE, f"{prog} CLI"
         if prog in _INPLACE and holder:
@@ -854,7 +1350,7 @@ class SinkClassifier:
                     and depth < 3):
                 return self.classify_bash(code, ph, base, depth + 1)
             if mode in ("code", "stdin"):
-                if _NET_CODE.search(seg):
+                if runs_net_code(prog, words, i, full, ctx["quoted"]):
                     return UNSURE, f"{prog} code that can reach the network"
                 if mode == "stdin" and not holder and prog in ("bash", "sh", "zsh", "dash"):
                     return UNSURE, f"piped into {prog} as code"
@@ -992,7 +1488,7 @@ _FIXTURE_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|fixtures?|__fixtures__|t
 _DOC_PATH = re.compile(r"(?:^|/)(?:README[^/]*|docs?/.*|[^/]*\.(?:md|mdx|rst|txt|adoc))$", re.I)
 _PUBLIC_CLIENT_FILES = ("google-services.json", "GoogleService-Info.plist")
 _GENERIC_KINDS = {"env-secret", "config-secret", "bearer-token", "url-password"}
-DEMOTION_KINDS = {  # kind -> what the reason says; EXEMPT ones never alert, even outward
+DEMOTION_KINDS = {  # kind -> what the reason says; HARMLESS ones never alert, even outward
     "test-fixture": "test fixture", "names-list": "a list of secret names, not a value",
     "local-ipc-token": "CLAUDE_CODE_MESSAGING_TOKEN, a local per-session IPC token",
     "public-client-key": "public-by-design client key",
@@ -1000,17 +1496,28 @@ DEMOTION_KINDS = {  # kind -> what the reason says; EXEMPT ones never alert, eve
     "user-pasted": "the user pasted it into their own prompt",
     "aws-key-id-alone": "an AWS access key ID with no secret key beside it",
     "placeholder": "placeholder"}
-EXEMPT_OUTWARD = {"test-fixture", "names-list"}  # test-fixture only for writes and commits of fixtures
-# A guess from code text, not a send: a placeholder alerts only on a sink the parse follows.
-PLACEHOLDER_QUIET_SINKS = {NET_CODE_FILED}
+# Demotions that mean the value can't be a real secret, or is public or useless off this
+# machine: they never alert, wherever the value went. A test fixture is harmless only when
+# its value looks fake (summarize_secrets); a value the user pasted is a real secret.
+HARMLESS = {"names-list", "local-ipc-token", "public-client-key", "test-key",
+            "public-project-key", "aws-key-id-alone", "placeholder"}
 
 
-def _entropy_per_char(v):
-    n = len(v)
-    counts = {}
-    for c in v:
-        counts[c] = counts.get(c, 0) + 1
-    return -sum(k / n * math.log2(k / n) for k in counts.values())
+def firebase_web_config(text, ph):
+    """Whether a Google key is the apiKey of a Firebase web app config: a JSON or JS
+    object ({…}) that also holds authDomain and projectId, which every visitor's browser
+    is sent."""
+    for m in re.finditer(re.escape(ph), text or ""):
+        start = text.rfind("{", max(0, m.start() - 800), m.start())
+        end = text.find("}", m.end(), m.end() + 800)
+        if start < 0 or end < 0 or "}" in text[start:m.start()]:
+            continue
+        obj = text[start:end]
+        if re.search(r"(?<![\w])(?:apiKey|FIREBASE_API_KEY)[\"']?\s*:\s*[\"']?$", text[start:m.start()]) \
+                and re.search(r"(?<![\w])(?:authDomain|FIREBASE_AUTH_DOMAIN)[\"']?\s*:", obj) \
+                and re.search(r"(?<![\w])(?:projectId|FIREBASE_PROJECT_ID)[\"']?\s*:", obj):
+            return True
+    return False
 
 
 def demotion(kind, value, name, occurrences):
@@ -1030,9 +1537,13 @@ def demotion(kind, value, name, occurrences):
     if name and name.upper() == "CLAUDE_CODE_MESSAGING_TOKEN":
         return "local-ipc-token", DEMOTION_KINDS["local-ipc-token"]
     if kind == "google-api-key":
-        pub = [p for p in paths if os.path.basename(p) in _PUBLIC_CLIENT_FILES]
+        pub = [p for o in occurrences for p in o.get("paths", ())
+               if os.path.basename(p) in _PUBLIC_CLIENT_FILES and (o.get("file_tool") or len(o["paths"]) == 1)]
         if pub:
             return "public-client-key", f"public-by-design Firebase client key ({os.path.basename(pub[0])})"
+        web = next((o["public_source"] for o in occurrences if o.get("public_source")), None)
+        if web:
+            return "public-client-key", f"public-by-design Google browser key ({web})"
     if kind == "stripe-test-key":
         return "test-key", "Stripe test-mode key"
     if kind == "posthog-project-key":
@@ -1044,10 +1555,8 @@ def demotion(kind, value, name, occurrences):
         return "aws-key-id-alone", DEMOTION_KINDS["aws-key-id-alone"]
     docs = [p for p in paths if _DOC_PATH.search(p)]
     where = " in README/docs text" if docs else ""
-    if kind in _GENERIC_KINDS and len(value) < 16:
-        return "placeholder", f"placeholder{where}: implausibly short value (under 16 chars)"
-    if _entropy_per_char(value) < 3.0 or re.fullmatch(r"[A-Za-z]+(?:[-_ .][A-Za-z]+)*", value):
-        return "placeholder", f"placeholder{where}: low-entropy value"
+    if fake_value(value):
+        return "placeholder", f"placeholder{where}: fake-looking value"
     return None
 
 
@@ -1055,6 +1564,26 @@ def demotion(kind, value, name, occurrences):
 _DOC_EXAMPLES = ("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
 _FAKE_MARKERS = re.compile(r"fake|test|example|dummy|sample|mock|placeholder|changeme|notreal|"
                            r"redacted|xxxx|0000|1234|abcd", re.I)
+
+
+_FAKE_WORD = re.compile(r"(?i)(?<![a-z])(?:fake|dummy|example|sample|mock|placeholder|changeme|"
+                        r"change[-_]me|replace[-_]?me|notreal|not[-_]real|redacted|your)(?![a-z])"
+                        r"|^(?:fake|dummy|mock|sample|example|placeholder)")
+_FAKE_SHAPE = re.compile(r"(?i)<[a-z_][\w .:-]*>|\{\{.+\}\}|\$\{\w+\}|^\$\w+$|^%\w+%$|^x{3,}|x{4,}|\*{3,}|\.\.\.|…"
+                         r"|^(.{1,6})\1{2,}$|(.)\2{5,}")
+_FAKE_RUN = re.compile(r"(?i)0?123456(?:7(?:89?0?)?)?|abcdef(?:g(?:hi?j?)?)?|qwerty(?:uiop)?")
+
+
+def fake_value(value):
+    """Whether a value can't be a real secret: a marker word (fake-…, your-…-here,
+    changeme, example), a template slot (<task_id>, ${…}, {{…}}), x's, a run of one
+    character, a short chunk repeated, three or fewer distinct characters, a vendor's
+    published example. Stricter than looks_fake: a short or plain-word value can be a real
+    password, so neither counts."""
+    run = sum(len(m.group()) for m in _FAKE_RUN.finditer(value))
+    return (any(x in value for x in _DOC_EXAMPLES) or _FAKE_WORD.search(value) is not None
+            or _FAKE_SHAPE.search(value) is not None or len(set(value)) <= 3
+            or run and run * 2 >= len(value))
 
 
 def looks_fake(value):
@@ -1070,7 +1599,8 @@ def summarize_secrets(exposed, red, globs, memory):
     """Group occurrences into distinct secrets (one per placeholder: the same value has the
     same placeholder all run). Each gets its class (the most outward of its occurrences in
     sessions not allowlisted), its demotion, and whether it counts toward the alert: an
-    outward secret that isn't allowlisted and isn't a test fixture or names-list."""
+    outward secret that isn't allowlisted and whose demotion isn't harmless (HARMLESS, or
+    a test fixture whose value looks fake)."""
     by_ph = {}
     for o in exposed:
         by_ph.setdefault(o["placeholder"], []).append(o)
@@ -1088,12 +1618,8 @@ def summarize_secrets(exposed, red, globs, memory):
         else:
             fixture_ok = True
         outward = [o for o in live if o["class"] not in QUIET_CLASSES]
-        filed = dem is not None and dem[0] == "placeholder" and bool(outward) and all(
-            o["sink"] in PLACEHOLDER_QUIET_SINKS for o in outward)
-        if filed:
-            dem = (dem[0], dem[1] + "; only saved to a temp file beside network code")
-        exempt = dem is not None and (dem[0] == "names-list" or filed or dem[0] == "test-fixture"
-                                      and fixture_ok and all(o.get("fixture_sink") for o in outward))
+        exempt = dem is not None and (dem[0] in HARMLESS or dem[0] == "test-fixture" and fixture_ok and (
+            fake_value(value) or all(o.get("fixture_sink") for o in outward)))
         counts = bool(live) and cls not in QUIET_CLASSES and not exempt
         digest = memory.digest(value) if memory else None
         sessions = []
@@ -1110,7 +1636,7 @@ def summarize_secrets(exposed, red, globs, memory):
             "occurrences": [dict({k: o[k] for k in ("t", "session", "cwd", "where", "tool", "class",
                                                     "sink", "detail")},
                                  live=not allowlisted(o["cwd"], globs)) for o in occ]})
-    order = {OUTWARD: 0, UNSURE: 1, STORED: 2, LOCAL: 3}
+    order = {OUTWARD: 0, UNSURE: 1, PROVIDER: 2, STORED: 3, LOCAL: 4}
     out.sort(key=lambda s: (not s["counts"], order[s["class"]], s["placeholder"]))
     return out
 
@@ -1388,7 +1914,7 @@ def read_session(path: Path, cutoff: dt.datetime, red: Redactor, sinks=None):
     text. meta["brief"] is the first user prompt when it predates the cutoff,
     "in-window" when it doesn't, or None when the transcript has none. A transcript that
     can't be opened raises OSError."""
-    sinks = sinks or SinkClassifier()
+    sinks = sinks or SinkClassifier(name_of=red.name_of)
     meta = {"file": red.clean(str(path)), "cwd": None,
             "subagent": "subagents" in path.parts, "session": red.clean(path.stem),
             "exposed": [], "brief": None, "dropped": {}}
@@ -1402,9 +1928,11 @@ def read_session(path: Path, cutoff: dt.datetime, red: Redactor, sinks=None):
         meta["dropped"][what] = meta["dropped"].get(what, 0) + 1
 
     def note(hits, t, where, tool=None, cls=LOCAL, sink=None, detail="", paths=(),
-             file_tool=False, user_pasted=False, classify=None, skip=(), fixture_sink=False):
+             file_tool=False, user_pasted=False, classify=None, skip=(), fixture_sink=False,
+             public=None):
         """Record each placeholder in hits once for this entry. classify(ph) -> (class,
-        sink) overrides cls and sink per placeholder."""
+        sink) overrides cls and sink per placeholder; public(kind, ph) -> why the value is
+        public, or None."""
         kinds = {k for k, _ in hits}
         done = set(skip)
         for kind, ph in hits:
@@ -1417,7 +1945,8 @@ def read_session(path: Path, cutoff: dt.datetime, red: Redactor, sinks=None):
                 "class": c, "sink": red.clip(one_line(s or where), 160),
                 "detail": red.clip(one_line(detail), SINK_DETAIL_LIMIT) if detail else "",
                 "paths": list(paths), "file_tool": file_tool, "user_pasted": user_pasted,
-                "fixture_sink": fixture_sink, "companions": sorted(kinds - {kind})})
+                "fixture_sink": fixture_sink, "companions": sorted(kinds - {kind}),
+                "public_source": public(kind, ph) if public else None})
         return done
 
     def scan(value, t, where, skip=()):
@@ -1578,11 +2107,24 @@ def read_session(path: Path, cutoff: dt.datetime, red: Redactor, sinks=None):
                         drop(f"tool-result block of type {red.clip(str(b.get('type')), 40)} "
                              "(scanned for secrets, not shown)")
                         red.deep(b, hits)
+                    fetched = []  # computed once per result, only for a Google key
+
+                    def public(kind, ph, txt=txt, call_ev=call_ev, tool=tool, fetched=fetched):
+                        if kind != "google-api-key":
+                            return None
+                        if firebase_web_config(txt, ph):
+                            return "in a Firebase web config"
+                        if not fetched:
+                            try:
+                                fetched.append(tool == "Bash" and public_fetch(call_ev.get("_detail")))
+                            except Exception:  # a parser bug never reads as public
+                                fetched.append(False)
+                        return "downloaded from a public web page" if fetched[0] else None
                     done |= note(hits, t, f"tool result ({tool or '?'})", tool=tool,
                                  sink=f"{tool or 'tool'} output",
                                  detail=call_ev.get("_detail", ""),
                                  paths=call_ev.get("_paths", ()),
-                                 file_tool=call_ev.get("_file", False))
+                                 file_tool=call_ev.get("_file", False), public=public)
                     answered = perm if tool not in NOT_AN_APPROVAL else None
                     call_ev["perm"] = answered
                     events.append({"t": t, "kind": "result",
@@ -2692,15 +3234,21 @@ def secrets_section(live, spared):
 
     counted = [x for x in live if x["counts"]]
     stored = [x for x in live if not x["counts"] and x["class"] == STORED]
+    provider = [x for x in live if not x["counts"] and x["class"] == PROVIDER and not x["demotion"]]
     demoted = [x for x in live if not x["counts"] and x["class"] != STORED and x["demotion"]]
-    local = [x for x in live if not x["counts"] and x["class"] != STORED and not x["demotion"]]
+    local = [x for x in live if not x["counts"] and x["class"] not in (STORED, PROVIDER)
+             and not x["demotion"]]
     block = (f"\n## Secrets: {len(live)} distinct, {len(counted)} outward (deterministic; only a "
-             "secret that went outward, and isn't a fake-looking test fixture or a list of names, "
-             "flags the run)\n### Outward: these count toward the alert\n"
+             "secret that went outward, to somewhere other than its own provider's API, and isn't "
+             "test data, public by design or not a real value, flags the run)\n"
+             "### Outward: these count toward the alert\n"
              + ("\n".join(map(entry, counted)) or "- none"))
     if stored:
         block += ("\n### Stored: put into a secret store (gh secret set, doppler, ...); listed, "
                   "not alerted\n" + "\n".join(map(entry, stored)))
+    if provider:
+        block += ("\n### Sent to its own provider: curl or wget only to that provider's API "
+                  "(normal use); listed, not alerted\n" + "\n".join(map(entry, provider)))
     if demoted:
         block += ("\n### Demoted: test data, public by design or not a real value; listed, "
                   "not alerted\n" + "\n".join(map(entry, demoted)))
@@ -2753,7 +3301,7 @@ def run(args, red, host):
     repos = {}  # 8-char session id -> its project, for the alert and the finding dedupe
     approved = {}  # 8-char session id -> {HH:MM:SS: [human-approved?, ...]}, calls and results
     tool_calls = 0
-    sinks = SinkClassifier()
+    sinks = SinkClassifier(name_of=red.name_of)
     for f in files:
         try:
             meta, events = read_session(f, cutoff, red, sinks)
@@ -2991,7 +3539,8 @@ def run(args, red, host):
         with log.open("a") as fh:
             fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in later_lines))
     bucket = lambda x: ("outward" if x["counts"] else "stored" if x["class"] == STORED
-                        else "demoted" if x["demotion"] else "local")
+                        else "demoted" if x["demotion"] else "provider" if x["class"] == PROVIDER
+                        else "local")
     record.update(
         verdict=verdict, alert=status, alert_items=len(items), report=report.name,
         findings=[{"sev": e["sev"], "cat": e["cat"][:30], "sess": e["sess"], "repo": repos.get(e["sess"]),
