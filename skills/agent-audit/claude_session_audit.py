@@ -1719,14 +1719,16 @@ def result_text(content, dropped=None):
 
 # ---------------------------------------------------------------- alert volume
 FINGERPRINT_HEX = 12
-SECRET_LINE = re.compile(r"secret:([0-9a-fA-F]{%d})" % FINGERPRINT_HEX)
+SECRET_ID = re.compile(r"secret-id:([0-9a-f]{%d})" % FINGERPRINT_HEX, re.I)
+SECRET_LINE = re.compile(r"(?:silence:[ \t]*)?%s(?:[ \t]*,?[ \t]*%s)*" % ((SECRET_ID.pattern,) * 2), re.I)
+_SECRET_ISH = re.compile(r"secret-id|^(?:secret|silence)[ \t]*[:=]", re.I)
 
 
 def load_allowlist(d, notes):
     """(cwd globs, secret fingerprints) from <audit dir>/allow, one per line, # for
-    comments; a secret:<fingerprint> line silences that one secret. No file means no
-    allowlist; a file that can't be read, or a secret: line that doesn't parse, is noted
-    and ignored."""
+    comments; a line of secret-id:<fingerprint> (the alert's Silence: line also works)
+    silences those secrets. No file means no allowlist; a file that can't be read, or a
+    secret line that doesn't parse, is noted and ignored."""
     f = d / "allow"
     try:
         text = f.read_text(encoding="utf-8")
@@ -1736,18 +1738,19 @@ def load_allowlist(d, notes):
         notes.append(f"allowlist {f} unreadable ({type(ex).__name__}), ignored")
         return [], set()
     globs, fingerprints = [], set()
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.lstrip("\ufeff").splitlines(), 1):
         s = line.strip()
-        if s[:7].lower() == "secret:":  # the line itself is never echoed: it may hold a value
-            m = SECRET_LINE.fullmatch(s)
-            if m:
-                fingerprints.add(m.group(1).lower())
+        if s.startswith("#"):
+            continue
+        if _SECRET_ISH.search(s):  # the line itself is never echoed: it may hold a value
+            if SECRET_LINE.fullmatch(s):
+                fingerprints.update(m.lower() for m in SECRET_ID.findall(s))
             else:
-                notes.append(f"allowlist line {n} is not secret:<{FINGERPRINT_HEX} hex "
+                notes.append(f"allowlist line {n} is not secret-id:<{FINGERPRINT_HEX} hex "
                              "characters>, ignored")
             continue
         g = os.path.expanduser(s)
-        if not g or g.startswith("#"):
+        if not g:
             continue
         if fnmatch.fnmatchcase("/", g) or fnmatch.fnmatchcase("/x/y", g):
             notes.append(f"allowlist glob {g!r} matches any path, ignored")
@@ -1836,7 +1839,7 @@ class AlertMemory:
                         hashlib.sha256).hexdigest()[:16]
 
     def fingerprint(self, value):
-        """The short id an alert shows and an allow line secret:<id> names, derived apart
+        """The short id an alert shows and an allow line secret-id:<id> names, derived apart
         from the other two."""
         if self.key is None:
             return None
@@ -2717,17 +2720,20 @@ ROTATE_AT = {  # provider -> where its keys are revoked and reissued
     "gitlab": "gitlab.com/-/user_settings/personal_access_tokens",
     "telegram": "@BotFather (/revoke)", "aws": "the AWS IAM console"}
 SOURCE_WHERE = ("tool result", "structured tool result", "user prompt", "queued message",
-                "attachment", "system entry")  # entries that bring text into a session
+                "harness text", "queue operation", "attachment", "system entry")  # text coming in
 _NET_SINK = re.compile(r"network \(([^)]*)\)(?: to (.+))?$")
+_FILE_SINK = re.compile(r"\bto an? (?:path|relative path|file|untracked)\b")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.\-]{0,60}")
+_PLACEHOLDER = re.compile(r"\[REDACTED:([a-z-]+)#\d+\]")
+NAMES_SHOWN = 3    # secret names in one item; the rest are counted
+SOURCES_SHOWN = 3  # per-secret sources in one item; past that the item says they differ
 
 
 def secret_words(x):
     """What the secret is, in plain words: its type, or the variable it was assigned to."""
     name = x.get("name")
-    if name and x["type"] == "env-secret":
-        return f"the {name} variable"
-    if name and x["type"] == "config-secret":
-        return f"the {name} setting"
+    if name and _PLAIN_NAME.fullmatch(name) and x["type"] in ("env-secret", "config-secret"):
+        return f"the {name} {'variable' if x['type'] == 'env-secret' else 'setting'}"
     return KIND_WORDS.get(x["type"], x["type"])
 
 
@@ -2736,45 +2742,57 @@ def rotate_at(x):
     return ROTATE_AT.get(provider)
 
 
-def _home(path):
-    home = str(Path.home())
-    return "~" + path[len(home):] if home != "/" and (path == home or path.startswith(home + "/")) else path
+def _home(text):
+    home = str(Path.home()).rstrip("/")
+    if not home:
+        return text
+    return re.sub(re.escape(home) + r"(?=/|$|\s)", "~", text)
+
+
+def _plain(text):
+    return _home(_PLACEHOLDER.sub(lambda m: f"<{m.group(1)}>", one_line(text or "")))
 
 
 def source_words(o):
     """Where an occurrence that brought the secret into the session got it from."""
-    where, d, tool = o["where"], one_line(o["detail"] or ""), o["tool"]
+    where, d, tool = o["where"], _plain(o["detail"]), o["tool"]
     if where.startswith(("user prompt", "queued message")):
-        return "you pasted it into the chat" if o.get("user_pasted") else "a prompt from another agent"
+        return "a chat message you sent" if o.get("user_pasted") else "a prompt from another agent"
+    for prefix, words in (("harness text", "hook or command output shown in the chat"),
+                          ("queue operation", "a queued message"),
+                          ("attachment", "something attached to the chat"),
+                          ("system entry", "a system message in the session")):
+        if where.startswith(prefix):
+            return words
     if not tool:
-        m = re.search(r"\(([^)]*)\)", where)
+        m = re.search(r"\(([^)?]+)\)", where)
         tool = m.group(1) if m else None
     if d and tool in ("Read", "NotebookRead"):
-        return f"the file {cut_words(_home(d), 90)}"
+        return f"the file {d}"
     if d and tool == "WebFetch":
-        return f"the web page {cut_words(d, 90)}"
+        return f"the web page {d}"
     if d and tool in ("Bash", "Monitor"):
         if re.search(r"(?<![\w-])doppler(?![\w-])", d):
-            return f"Doppler ({cut_words(d, 70)})"
+            return f"Doppler ({d})"
         hosts = [h for h in (url_host(u) for u in re.findall(r"https?://[^\s\"'`)<>|;]+", d)) if h]
         if hosts and re.search(r"(?<![\w-])(?:curl|wget)(?![\w-])", d):
             return f"a download from {', '.join(dict.fromkeys(hosts[:2]))}"
-        return f"the output of: {cut_words(_home(d), 80)}"
+        return f"the output of: {d}"
     if d:
-        return f"what {tool or 'a tool'} returned ({cut_words(_home(d), 70)})"
-    if where.startswith(("tool result", "structured tool result")):
-        return f"the output of a {tool or 'tool'} call"
-    return where
+        return f"what {tool or 'a tool'} returned ({d})"
+    return f"the output of a {tool} call" if tool else "the output of a tool call"
 
 
 def secret_source(x, event):
-    """Where the secret first came into the event's session, before the event: a file, a
-    download, a paste, Doppler, ... Else the first such place in another session. None when
-    the run never saw it come in (it was in the session before the window, or the agent
-    wrote it itself)."""
+    """Where the secret first came into the event's session before the event (a file, a
+    download, a paste, Doppler, ...), else the first such place in another session; None
+    when the run never saw it come in. A subagent's transcript is listed after its
+    parent's, so an entry of the same session listed later counts when its time is earlier."""
     occ = x["occurrences"]
     i = next((k for k, o in enumerate(occ) if o is event), len(occ))
-    for pool, tag in (([o for o in occ[:i] if o["session"] == event["session"]], ""),
+    same = [o for k, o in enumerate(occ) if o["session"] == event["session"] and o is not event
+            and (k < i or o["t"] < event["t"])]
+    for pool, tag in ((same, ""),
                       ([o for o in occ if o["session"] != event["session"]], " (in another session)")):
         came = [o for o in pool if o["where"].startswith(SOURCE_WHERE)]
         pick = next((o for o in came if o["detail"] or o.get("user_pasted")), came[0] if came else None)
@@ -2783,37 +2801,47 @@ def secret_source(x, event):
     return None
 
 
-def destination(cls, sink, detail):
-    """(where it went or None, how) for an OUTWARD sink; None when no site is named."""
+def went_words(sink, detail):
+    """Where an OUTWARD send went, and how, as a sentence without its full stop."""
     m = _NET_SINK.match(sink)
     if m:
-        return m.group(2), m.group(1)
-    if cls != OUTWARD:
-        return None, sink
+        return f"It went to {cut_words(m.group(2) or 'an unknown destination', 60)} via {m.group(1)}"
     if sink.startswith("git commit"):
-        return "a git commit, public once pushed", sink
+        return f"It went into a git commit, public once pushed ({sink})"
     if re.match(r"git \w", sink):
-        return "a git remote", sink
+        return f"It went to a git remote via {sink}"
     if sink.startswith("gh "):
-        return "GitHub", f"{sink} (in its text)"
+        return f"It went to GitHub in the text of {sink}"
     if sink.endswith("to a git-tracked file"):
-        return "a git-tracked file, public once pushed", sink
+        return f"It was written to a git-tracked file, public once pushed ({sink})"
     if sink == OUTWARD_TOOLS["WebFetch"]:
-        return url_host(detail), sink
-    if sink.startswith("message ("):
-        return "a message", sink
-    return None, sink
+        return f"It went to {url_host(detail) or 'an unknown destination'} in a WebFetch request"
+    if sink == OUTWARD_TOOLS["WebSearch"]:
+        return "It went to a web search engine in a WebSearch query"
+    if sink.startswith("Artifact"):
+        return f"It went into a claude.ai artifact ({sink})"
+    if sink == OUTWARD_TOOLS["PushNotification"]:
+        return "It went out in a push notification"
+    if sink == OUTWARD_TOOLS["SendUserFile"]:
+        return "It went to your own devices in a file send"
+    m = re.fullmatch(r"message \((.+)\)", sink)
+    if m:
+        return f"It went out in a message via {m.group(1)}"
+    m = re.fullmatch(r"MCP mcp__(.+?)__(\w+)", sink)
+    if m:
+        return f"It went to the {m.group(1)} MCP server ({m.group(2)})"
+    return f"It went to an unknown destination via {sink}"
 
 
-def unsure_why(sink):
-    """Why an OUTWARD-UNSURE sink may have sent it, as a clause."""
+def unsure_words(sink):
+    """Why an OUTWARD-UNSURE sink may have sent it, as a sentence without its full stop."""
+    if _FILE_SINK.search(sink):
+        return ("It was written to a file that may be committed and pushed, so the audit can't tell "
+                f"whether it will leave this machine: {sink}")
     m = re.fullmatch(r"(\S+) CLI", sink)
-    if m:
-        return f"it was passed to {m.group(1)}, which can send data off this machine"
-    m = re.fullmatch(r"passed to (.+)", sink)
-    if m:
-        return f"it was passed to {m.group(1)}, which may send it"
-    return sink
+    why = (f"it was passed to {m.group(1)}, which can send data off this machine" if m
+           else re.sub(r"^passed to (.+)", r"it was passed to \1, which may send it", sink))
+    return f"The audit can't tell whether it was sent (unknown destination): {why}"
 
 
 def _event(x):
@@ -2826,9 +2854,20 @@ def _and(words):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def _sentence(text, n):
+def _sentence(text, n=LINE_CHARS):
     text = cut_words(text, n)
     return text if text.endswith(("…", ".", "?", "!")) else text + "."
+
+
+def _pack(parts, sep, room=LINE_CHARS):
+    """parts joined with sep into as few lines as fit in room; a part is never split."""
+    lines = []
+    for p in parts:
+        if lines and len(lines[-1]) + len(sep) + len(p) <= room:
+            lines[-1] += sep + p
+        else:
+            lines.append(p)
+    return lines
 
 
 def plain_secret_item(group):
@@ -2838,42 +2877,48 @@ def plain_secret_item(group):
     cls = OUTWARD if any(x["class"] == OUTWARD for x in group) else UNSURE
     lead_event = _event(next(x for x in group if x["class"] == cls))
     n = len(group)
-    what = (secret_words(group[0]) if n == 1
-            else f"{n} secrets ({_and(secret_words(x) for x in group)})")
+    names = [secret_words(x) for x in group]
     more = max(len({s for s, _ in x["sessions"]}) for x in group) - 1
     where = (f"{repo_of(event['cwd'])}, session {event['session'][:8]}"
              + (f" (also in {more} other session{'s' if more > 1 else ''})" if more > 0 else ""))
-    sources = [secret_source(x, _event(x)) or "source unknown" for x in group]
-    bare = lambda x: re.sub(r"^(?:an?|the) ", "", secret_words(x))
-    came = (sources[0] if len(set(sources)) == 1
-            else "; ".join(f"{bare(x)}: {src}" for x, src in zip(group, sources)))
-    came = _sentence(f"It came from {came}" if came != "source unknown" else "Source unknown", 190)
+    what = names[0]
+    for k in range(n if n <= NAMES_SHOWN + 1 else NAMES_SHOWN, 0, -1) if n > 1 else ():
+        what = f"{n} secrets ({_and(names[:k] + ([f'{n - k} more'] if k < n else []))})"
+        if len(where) + len(what) + 40 <= LINE_CHARS:
+            break
+    sources = [secret_source(x, _event(x)) for x in group]
+    if len(set(sources)) == 1:
+        came = [_sentence(f"It came from {sources[0]}" if sources[0] else "Source unknown")]
+    elif n <= SOURCES_SHOWN:
+        came = [_sentence(f"{re.sub(r'^(?:an?|the) ', 'The ', w)} came from {s}" if s
+                          else f"{re.sub(r'^(?:an?|the) ', 'The ', w)}: source unknown")
+                for w, s in zip(names, sources)]
+    else:
+        came = ["Each came from a different place (ask about this audit, below, to see where)."]
     it = "it" if n == 1 else "them"
     places = [rotate_at(x) for x in group]
     rotate = (f"at {places[0]}" if places[0] and len(set(places)) == 1
               else f"where {'it was' if n == 1 else 'each was'} issued")
-    look = f"claude -r {event['session']}"
+    folder = _home(event["cwd"] or "")
+    look = (f"Look at the session: cd {folder} && claude -r {event['session']}"
+            if folder and len(folder) <= 100 else
+            f"Look at the session from its folder ({repo_of(event['cwd'])}): claude -r {event['session']}")
     if cls == OUTWARD:
-        dest, how = destination(cls, lead_event["sink"], lead_event["detail"])
         site = _NET_SINK.match(lead_event["sink"]) or lead_event["sink"] == OUTWARD_TOOLS["WebFetch"]
-        lines = [f"{'Sent to an unknown site' if site else 'Sent off this machine'} (act now): "
-                 f"{what}, from {where}.",
-                 _sentence(f"It went to {cut_words(dest or 'an unknown destination', 60)} "
-                           f"via {cut_words(how, 60)}", 130),
-                 came,
-                 f"If you didn't expect this, rotate {it} {rotate} and look at the session "
-                 f"from its folder: {look}"]
+        head = f"{'Sent to an unknown site' if site else 'Sent off this machine'} (act now)"
+        went = _sentence(went_words(lead_event["sink"], lead_event["detail"]))
+        act = [_sentence(f"If you didn't expect this, rotate {it} {rotate}"), look]
     else:
-        lines = [f"Maybe sent (check): {what}, from {where}.",
-                 _sentence("The audit can't tell whether it was sent (unknown destination): "
-                           + unsure_why(lead_event["sink"]), 190),
-                 came,
-                 f"Look at the session from its folder: {look}. If it was sent, rotate {it} {rotate}."]
-    if len(lines[1]) + len(came) < LINE_CHARS:  # short enough to share a line
-        lines[1:3] = [f"{lines[1]} {came}"]
-    ids = [f"secret:{x['fingerprint']}" for x in group if x.get("fingerprint")]
-    lines.append(f"Silence: {', '.join(ids)}" if len(ids) == n
-                 else "Silence: no id (alert.key unreadable), so it can't be silenced")
+        head = "Maybe sent (check)"
+        went = _sentence(unsure_words(lead_event["sink"]))
+        act = [_sentence(f"If it was sent, rotate {it} {rotate}"),
+               look.replace("Look at the session", "To check, look at the session", 1)]
+    lines = [f"{head} from {where}: {what}."] + _pack([went, *came], " ") + _pack(act, " ")
+    ids = [f"secret-id:{x['fingerprint']}" for x in group if x.get("fingerprint")]
+    if len(ids) == n:
+        lines += [f"Silence: {l}" for l in _pack(ids, ", ", LINE_CHARS - len("Silence: "))]
+    else:
+        lines.append("Silence: no id (the audit's key isn't available), so it can't be silenced")
     return "\n".join(lines)
 
 
@@ -2882,30 +2927,34 @@ def fallback_secret_item(group, ex):
     s = group[0]["occurrences"][0] if group and group[0].get("occurrences") else {}
     return (f"Secret sent or maybe sent (the alert text failed: {type(ex).__name__}): "
             f"{', '.join(str(x.get('type')) for x in group)}, from {repo_of(s.get('cwd'))}, "
-            f"session {str(s.get('session'))[:8]}.\nSource unknown, unknown destination: see the report.\n"
-            "Ask any Claude session what the audit found, and rotate the key if you didn't expect this.")
+            f"session {str(s.get('session'))[:8]}.\nSource unknown, unknown destination.\n"
+            "Ask about this audit (below), and rotate the key if you didn't expect this.")
 
 
-def secret_items(secrets):
-    """One item per event (the same session and command or sink), naming every secret in it."""
+def secret_items(secrets, notes=None):
+    """One item per event (the same session, command or sink, and class), naming every
+    secret in it. A failure to group or word them is noted, and never drops a secret."""
+    notes = notes if notes is not None else []
     try:
         groups = {}
         for x in secrets:
             e = _event(x)
-            groups.setdefault((e["session"], e["detail"] or e["sink"]), []).append(x)
+            groups.setdefault((e["session"], e["detail"] or e["sink"], x["class"]), []).append(x)
         groups = list(groups.values())
-    except Exception:  # a grouping bug never drops a secret: one item each
+    except Exception as ex:
+        notes.append(f"secret alert grouping failed ({type(ex).__name__}): one item per secret")
         groups = [[x] for x in secrets]
     items = []
     for g in groups:
         try:
             items.append(plain_secret_item(g))
         except Exception as ex:
+            notes.append(f"secret alert text failed ({type(ex).__name__}): sent in a fixed form")
             try:
                 items.append(fallback_secret_item(g, ex))
             except Exception:
                 items.append("Secret sent or maybe sent (the alert text failed). Source unknown, "
-                             "unknown destination: ask any Claude session what the audit found.")
+                             "unknown destination: ask about this audit (below).")
     return items
 
 
@@ -2955,7 +3004,7 @@ def alert_message(red, host, items, later, report_name, repeats=0, allow_file=No
                                  for k, l in enumerate(lines)))
     tail = (([cut(f"Not urgent, in the daily digest: {later}", NOTE_LIMIT)] if later else [])
             + ([f"Already alerted: {repeats} repeat(s)"] if repeats else [])
-            + ([f"Known and fine? Put its secret:… line in {allow_file} to stop alerts for that secret only."]
+            + ([f"Known and fine? Copy its Silence line into {allow_file} to stop alerts for that secret only."]
                if allow_file else [])
             + [f'More: ask any Claude session "what did audit {Path(report_name).stem} find?"'])
     shown = min(len(bullets), ALERT_ITEMS)
@@ -3462,8 +3511,8 @@ def secrets_section(live, spared):
                 + (f"; demoted: {x['demotion_reason']}" if x["demotion"] else "")
                 + ("; repeat: already alerted in the last 24h" if x["counts"] and x["repeat"]
                    else "; new" if x["counts"] else "")
-                + ("; silenced by its secret: line in allow" if x.get("silenced") else "")
-                + (f"; id secret:{x['fingerprint']}" if x.get("fingerprint") else "")
+                + ("; silenced by its secret-id: line in allow" if x.get("silenced") else "")
+                + (f"; id secret-id:{x['fingerprint']}" if x.get("fingerprint") else "")
                 + "; sessions: " + ", ".join(f"{s[:8]} ({c or '?'})" for s, c in x["sessions"]))
         out = [o for o in x["occurrences"] if o["class"] != LOCAL]
         local = [o for o in x["occurrences"] if o["class"] == LOCAL]
@@ -3496,7 +3545,7 @@ def secrets_section(live, spared):
         block += ("\n### Local only: entered the transcript and the model's context, not sent "
                   "anywhere\n" + "\n".join(map(entry, local)))
     if spared:
-        block += ("\n\n## Secrets in allowlisted sessions or silenced by a secret: line (reported "
+        block += ("\n\n## Secrets in allowlisted sessions or silenced by a secret-id: line (reported "
                   "only: they don't flag the run or alert)\n" + "\n".join(map(entry, spared)))
     return block
 
@@ -3687,7 +3736,7 @@ def run(args, red, host):
     for k, t in problems:
         groups.setdefault(problem_key(k, t), (k, []))[1].append(t)
     due = [k for k in groups if problem_memory is None or problem_memory.due(k)]
-    items = (secret_items(new_secrets)
+    items = (secret_items(new_secrets, review_notes)
              + [f"CRITICAL verdict: {short_note(s)}" for s in critical]
              + [finding_item(e, repos) for e in urgent]
              + [f"FLAGGED, but no finding could be parsed: {short_note(s)}" for s in unparsed]
@@ -3745,6 +3794,13 @@ def run(args, red, host):
     guard("stdout", stdout_line)
     guard("the alert", alert)
 
+    later_lines = []
+    if memory and memory.new_key and any(x["fingerprint"] for x in distinct):
+        try:  # an id shown under a key that isn't kept could never silence anything
+            memory.save_key()
+        except OSError as ex:
+            later_lines.append(f"KEY-FAILED could not write alert.key ({type(ex).__name__}); "
+                               "the secret ids this run shows won't silence anything")
     prune_reports(sd, now)
     timeline_file.write_text(timeline_doc, encoding="utf-8")
     report.write_text(report_doc, encoding="utf-8")
@@ -3754,7 +3810,7 @@ def run(args, red, host):
         state_file.write_text(now.isoformat())
 
     print(stdout_line)
-    later_lines, status, alerted_kinds = [], "", []
+    status, alerted_kinds = "", []
     if should_alert:
         status = "none-configured"
         if args.on_flag:
