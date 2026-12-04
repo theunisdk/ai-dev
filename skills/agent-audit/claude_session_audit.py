@@ -639,7 +639,7 @@ _CURL_LONG_ARG = frozenset((
 # options that send the request somewhere other than the URL's host, or read more options
 _CURL_ROUTES = re.compile(r"-[xK:]|--(?:proxy|preproxy|socks|resolve|connect-to|unix-socket|"
                           r"abstract-unix-socket|doh-url|dns-servers|config|next|location-trusted|"
-                          r"ipfs-gateway|haproxy)")
+                          r"ipfs-gateway|haproxy|variable|expand-)")
 _CURL_CREDS = re.compile(r"-[ubnEU]|--(?:user|cookie|oauth2-bearer|netrc|cert|key|aws-sigv4|"
                          r"proxy-user|negotiate|ntlm|digest|basic|anyauth|delegation)")
 _CURL_DATA = re.compile(r"-[dFT]|--(?:data|form|json|upload-file|post)")
@@ -661,6 +661,7 @@ _WGET_CREDS = re.compile(r"--(?:user|password|http-user|http-password|load-cooki
                          r"private-key|ask-password|proxy-user|proxy-password|use-askpass)")
 _WGET_DATA = re.compile(r"--(?:post-data|post-file|body-data|body-file|method)")
 _WGET_OUTPUTS = re.compile(r"-[Oo]|--(?:output-document|output-file|save-cookies)$")
+_CRED_OPTS = re.compile(r"-[Hu]$|--(?:header|user|oauth2-bearer|password|http-user|http-password)$")
 _CRED_HEADER = re.compile(r"(?i)\s*(?:authorization|proxy-authorization|cookie|[\w-]*(?:api-?key|token|"
                           r"auth|secret|password)[\w-]*)\s*:")
 
@@ -684,7 +685,12 @@ def fetch_targets(prog, words, i, assigned=None, env=()):
     hosts = [url_host(u, assigned) for u in urls]
     proxied = any(re.match(r"(?i)(?:https?|all|ftp)_proxy=", w) for w in list(words[:i]) + list(env))
     rerouted = proxied or any(routes.match(o) for o, _ in opts)
+    sub = lambda w: _SHELL_VAR.sub(lambda m: (assigned or {}).get(m.group(1) or m.group(2)) or m.group(0), w)
     return {"hosts": None if rerouted or not hosts or None in hosts else list(dict.fromkeys(hosts)),
+            "urls": [sub(u) for u in urls if u],
+            # the words that carry a credential: the URL and auth options, not a body or file
+            "cred_words": [sub(u) for u in urls if u] + [sub(v) for o, v in opts if v and _CRED_OPTS.match(o)],
+            "words": [sub(w) for w in args],
             "creds": any(creds.match(o) for o, _ in opts) or any(
                 o in ("-H", "--header") and v and (v.startswith("@") or _CRED_HEADER.match(v))
                 for o, v in opts),
@@ -696,9 +702,11 @@ def literal_assignments(pipelines, text):
     """{name: value} for shell variables a command sets once, to a literal value, so a
     URL like "$U/v1/x" can be read once the assignment has run. Empty when something
     else could set them (read, eval, source, printf -v, ...)."""
-    if re.search(r"\b(?:read|mapfile|readarray|eval|source|declare|typeset|let|local|unset)\b"
-                 r"|\bprintf\s+-v\b|(?:^|[;&|\s])\.\s", text):
-        return {}
+    for words in (w for p in pipelines for w in p):
+        prog, i = _program(words)
+        if prog in ("read", "mapfile", "readarray", "eval", "source", ".", "declare", "typeset", "let",
+                    "local", "unset") or prog == "printf" and "-v" in words[i + 1:]:
+            return {}
     seen = collections.Counter()
     values = {}
     for words in (w for p in pipelines for w in p):
@@ -722,14 +730,17 @@ _PY_LOCAL_MODULES = frozenset((
     "__future__ abc argparse array ast base64 binascii bisect calendar codecs collections "
     "colorsys configparser contextlib copy csv dataclasses datetime decimal difflib enum errno "
     "filecmp fnmatch fractions functools glob gzip hashlib heapq hmac html io itertools json "
-    "keyword locale math mimetypes numbers operator os pathlib pprint random re secrets shlex "
+    "keyword locale math mimetypes numbers os pathlib pprint random re secrets shlex "
     "shutil sqlite3 stat statistics string struct sys tarfile tempfile textwrap time tokenize "
-    "tomllib traceback types typing unicodedata uuid warnings yaml zipfile zlib").split())
-_PY_RISKY_NAMES = frozenset(("eval", "exec", "compile", "__import__", "getattr", "globals",
-                             "vars", "breakpoint", "__builtins__"))
+    "tomllib traceback typing unicodedata uuid warnings zipfile zlib").split())
+_PY_RISKY_NAMES = re.compile(r"eval|exec|compile|getattr|globals|locals|vars|breakpoint|methodcaller|"
+                             r"attrgetter|__(?!name__$|file__$|doc__$)\w*")
 _PY_RISKY_ATTRS = re.compile(r"system|popen\d?|spawn\w*|exec[lv]p?e?|fork\w*|posix_spawnp?|startfile|"
-                             r"import_module|__import__|load_module|exec_module|__subclasses__|"
-                             r"__globals__|__builtins__|__code__|__loader__")
+                             r"import_module|load_module|exec_module|modules|unsafe_load|"
+                             r"(?:enable_)?load_extension|methodcaller|attrgetter|_\w*")
+# a shell command written into a file or string that a later command may run
+_SHELL_NET = re.compile(r"(?<![\w./-])(?:curl|wget|nc|ncat|netcat|socat|telnet|ssh|scp|sftp|rsync|lftp|"
+                        r"tg-notify|sendme|sendmail)\s|\bgit\s+push\b|\bgh\s+(?:pr|issue|api|gist|release)\b")
 
 
 def python_net(code):
@@ -744,11 +755,16 @@ def python_net(code):
         if isinstance(node, ast.Import):
             mods = [a.name for a in node.names]
         elif isinstance(node, ast.ImportFrom):
-            if node.level or any(a.name == "*" or _PY_RISKY_ATTRS.fullmatch(a.name) for a in node.names):
+            if node.level or any(a.name == "*" or _PY_RISKY_ATTRS.fullmatch(a.name)
+                                 or _PY_RISKY_NAMES.fullmatch(a.name) for a in node.names):
                 return True
             mods = [node.module or ""]
         elif isinstance(node, ast.Name):
-            if node.id in _PY_RISKY_NAMES:
+            if _PY_RISKY_NAMES.fullmatch(node.id):
+                return True
+            continue
+        elif isinstance(node, ast.Constant):
+            if isinstance(node.value, str) and _SHELL_NET.search(node.value):
                 return True
             continue
         elif isinstance(node, ast.Attribute):
@@ -767,9 +783,11 @@ def runs_net_code(prog, words, i, full, quoted=frozenset()):
     a quoted heredoc (the shell expands nothing in it) is judged by python_net; anything
     else by _NET_CODE on the whole command."""
     if prog in ("python", "python3"):
+        if any(w.startswith("PYTHON") for w in words[:i]):
+            return True  # PYTHONPATH, PYTHONSTARTUP, ... can load any code
         mode, k = _interpreter_args(prog, words, i)
         code = None
-        if mode == "code" and k is not None and not re.search(r"\$[({]|`", full[k]):
+        if mode == "code" and k is not None and not re.search(r"\$[\w({]|`", full[k]):
             code = full[k]
         elif mode == "stdin":
             docs = [j for j, w in enumerate(words) if w.startswith("__HEREDOC_")]
@@ -801,8 +819,8 @@ _READERS = {
     "cut": ("dfcb", (), None), "tr": ("", (), None), "grep": _GREP, "egrep": _GREP, "fgrep": _GREP,
     "jq": ("L", (), re.compile(r"-[Lf]$|--(?:slurpfile|rawfile|from-file|arg|argjson|args|jsonargs)")),
     "column": ("tsoc", (), None)}
-_NO_FILES = {"echo", "printf", "sleep", "true", "false", ":", "cd", "for", "done", "fi", "esac",
-             "basename", "dirname", "date"}
+_NO_FILES = {"echo", "printf", "sleep", "true", "false", ":", "cd", "done", "fi", "esac",
+             "basename", "dirname"}
 
 
 def public_fetch(cmd):
@@ -810,7 +828,7 @@ def public_fetch(cmd):
     public hosts, no credentials, no request body, no secret in the command) and reads
     nothing but what it downloaded: then a key in its output was served to anyone. Any
     doubt answers False."""
-    if not isinstance(cmd, str) or "[REDACTED:" in cmd:
+    if not isinstance(cmd, str) or "[REDACTED:" in cmd or re.search(r"[$`]|>>", cmd):
         return False
     try:
         text, bodies = _split_heredocs(cmd)
@@ -827,12 +845,15 @@ def public_fetch(cmd):
             name = w.split("=", 1)[0]
             if name in allowed:
                 active[name] = allowed[name]
+        if any(not re.match(r"[A-Za-z_]\w*=", w) for w in words[:i if prog else len(words)]):
+            return False  # env, xargs, sudo, ... or a word it can't name
         if prog is None:
             continue
         made.update(_redirect_targets(words))
         f = fetch_targets(prog, words, i, active)
         if f is not None:
-            if not f["hosts"] or f["creds"] or f["data"]:
+            if not f["hosts"] or f["creds"] or f["data"] \
+                    or any(re.match(r"-[Cc]$|--continue", w) for w in words[i + 1:]):
                 return False
             fetched = True
             made.update(f["outputs"])
@@ -843,7 +864,9 @@ def public_fetch(cmd):
         if prog in _NO_FILES:
             continue
         if prog == "tee":
-            made.update(a for a in args if not a.startswith("-"))
+            if any(a.startswith("-") for a in args):
+                return False
+            made.update(args)
             continue
         if prog not in _READERS:
             return False
@@ -859,6 +882,26 @@ def public_fetch(cmd):
         if any(x not in made and x != "-" for x in pos):
             return False
     return fetched
+
+
+# LOCAL_PROGS that can still run other commands (sed's e, awk's system(), find -exec, ...)
+_RUNS_OTHERS = {"sed", "awk", "gawk", "mawk", "find", "fd", "source", ".", "tmux", "tar", "zip",
+                "claude-spawn", "claude-rc", "less", "more", "read", "while", "until", "if", "do", "then"}
+
+
+def _net_or_unknown(prog, words, i, full, quoted):
+    """For PROVIDER, which must account for every command in the call, a command the
+    secret didn't reach: the program's name when it can send data, None when it is known
+    to stay local."""
+    if prog is None:
+        return None if i >= len(words) else "a command it can't name"
+    if prog in LOCAL_PROGS and prog not in _RUNS_OTHERS:
+        return None
+    if prog == "openssl" and len(words) > i + 1 and words[i + 1] in OPENSSL_LOCAL:
+        return None
+    if prog in INTERPRETERS and _interpreter_args(prog, words, i)[0] in ("code", "stdin"):
+        return prog if runs_net_code(prog, words, i, full, quoted) else None
+    return prog
 
 
 def _worst(a, b):
@@ -1144,6 +1187,7 @@ class SinkClassifier:
         exported, base, found = False, cwd, False
         allowed, active = literal_assignments(pipelines, text), {}
         ctx = {"vars": active, "quoted": quoted_heredocs(text), "reached": collections.Counter(),
+               "unreached": collections.Counter(),
                "env": [w for p in pipelines for ws in p for w in ws if re.match(r"(?i)(?:https?|all|ftp)_proxy=", w)]}
         for pipe in pipelines:
             fed = False  # the secret reached this pipeline's stdin
@@ -1163,6 +1207,8 @@ class SinkClassifier:
                     exported = True  # a variable now holds it for every later command
                     continue
                 if not (holder or fed or exported):
+                    if x := _net_or_unknown(prog, words, i, full, ctx["quoted"]):
+                        ctx["unreached"][x] += 1
                     continue
                 via_env = exported and not holder and not fed
                 ctx["reached"][prog] += 1
@@ -1187,9 +1233,10 @@ class SinkClassifier:
         if result == (UNSURE, NET_CODE_FILED) and any(
                 text.count(os.path.basename(f) or f) > 1 for f in files):
             result = (UNSURE, NET_CODE_OUT)  # the file is used again: run, sent or copied
-        return self._backstop(cmd, ph, result or (LOCAL, "shell variable only"), files, ctx["reached"])
+        return self._backstop(cmd, ph, result or (LOCAL, "shell variable only"), files, ctx["reached"],
+                              ctx["unreached"])
 
-    def _backstop(self, cmd, ph, result, files, reached=None):
+    def _backstop(self, cmd, ph, result, files, reached=None, unreached=None):
         """At least OUTWARD-UNSURE when an outward command follows the secret and the
         command passes data in a way the parse doesn't follow. For PROVIDER, which needs
         every command the secret reached parsed: any outward command the parse didn't
@@ -1203,7 +1250,7 @@ class SinkClassifier:
                  if not (result[0] == STORED and m.group(3) == "secret")]
         if result[0] == PROVIDER:  # every outward command in it, the secret's own included
             words = collections.Counter(m.group(1) or "git/gh" for m in _LATER_OUTWARD.finditer(cmd))
-            if any(n > (reached or {}).get(w, 0) for w, n in words.items()):
+            if unreached or any(n > (reached or {}).get(w, 0) for w, n in words.items()):
                 return UNSURE, "network use later in the command that the parse doesn't follow"
             return result
         m = later[0] if later else None
@@ -1212,23 +1259,39 @@ class SinkClassifier:
             return UNSURE, f"{word} later in a command that carries it through a variable, file or loop"
         return result
 
-    def _net_sink(self, prog, words, i, ph, ctx):
-        """PROVIDER when curl or wget sends only to the secret's own provider's API hosts;
-        OUTWARD otherwise, naming the hosts where they can be read."""
+    def _net_sink(self, prog, words, i, full, holder, via_env, ph, base, ctx):
+        """PROVIDER when curl or wget sends the secret only as a credential (in the URL or
+        an auth header) to its own provider's API hosts; OUTWARD otherwise, naming the
+        hosts where they can be read. In a body, a heredoc or stdin it can land in
+        someone else's bucket, gist or chat on the same host, so that is OUTWARD."""
         f = fetch_targets(prog, words, i, ctx["vars"], ctx["env"])
         hosts = f["hosts"] if f else None
+        out = OUTWARD, f"network ({prog})" + (f" to {', '.join(hosts)}" if hosts else "")
         kind = re.match(r"\[REDACTED:([\w-]+)#", ph)
         provider = provider_of(kind.group(1) if kind else None, self.name_of(ph))
-        if hosts and provider and all(provider_host(provider, h) for h in hosts):
-            return PROVIDER, f"its own provider's API ({prog} to {', '.join(hosts)})"
-        return OUTWARD, f"network ({prog})" + (f" to {', '.join(hosts)}" if hosts else "")
+        if not (hosts and provider and all(provider_host(provider, h) for h in hosts)):
+            return out
+        if provider == "google" and any(re.search(r"(?i)/(?:upload|storage)/", u) for u in f["urls"]):
+            return out
+        carried = [w for w in f["words"] if ph in w]
+        if not carried and (holder or not via_env or any(re.search(r"[$`]", w) for w in f["words"])):
+            return out  # stdin, a heredoc or a variable it can't read carries it
+        if sum(w.count(ph) for w in carried) != sum(w.count(ph) for w in f["cred_words"]) \
+                or any(ph in b for w, b in zip(words, full) if w.startswith("__HEREDOC_")):
+            return out
+        sink = PROVIDER, f"its own provider's API ({prog} to {', '.join(hosts)})"
+        for o, v in _opts(_strip_redirects(words[i + 1:])[0], _CURL_SHORT_ARG, _CURL_LONG_ARG)[0] \
+                if prog == "curl" else ():
+            if v and re.match(r"--(?:trace|libcurl|stderr)", o):  # these write the request out
+                sink = _worst(sink, self.classify_path(v, base, f"written by {prog} {o}"))
+        return sink
 
     def _program_sink(self, prog, words, i, full, holder, via_env, ph, base, depth, ctx):
         seg = " ".join(full)
         if prog is None:
             return LOCAL, "shell assignment"
         if prog in NET_PROGS:
-            return self._net_sink(prog, words, i, ph, ctx)
+            return self._net_sink(prog, words, i, full, holder, via_env, ph, base, ctx)
         if prog in MSG_PROGS:
             return OUTWARD, f"message ({prog})"
         store = _secret_store(prog, words, i)
@@ -1432,13 +1495,18 @@ HARMLESS = {"names-list", "local-ipc-token", "public-client-key", "test-key",
 
 
 def firebase_web_config(text, ph):
-    """Whether a Google key sits in a Firebase web app config (apiKey: … beside
-    authDomain), which every visitor's browser is sent."""
+    """Whether a Google key is the apiKey of a Firebase web app config: a JSON or JS
+    object ({…}) that also holds authDomain and projectId, which every visitor's browser
+    is sent. A .env or YAML line beside such names doesn't count: a server key sits there."""
     for m in re.finditer(re.escape(ph), text or ""):
-        before = text[max(0, m.start() - 60):m.start()]
-        around = text[max(0, m.start() - 400):m.end() + 400]
-        if re.search(r"(?i)api_?key[\"']?\s*[:=]\s*[\"']?$", before) \
-                and re.search(r"(?i)auth_?domain", around):
+        start = text.rfind("{", max(0, m.start() - 800), m.start())
+        end = text.find("}", m.end(), m.end() + 800)
+        if start < 0 or end < 0 or "}" in text[start:m.start()]:
+            continue
+        obj = text[start:end]
+        if re.search(r"(?<![\w])(?:apiKey|FIREBASE_API_KEY)[\"']?\s*:\s*[\"']?$", text[start:m.start()]) \
+                and re.search(r"(?<![\w])(?:authDomain|FIREBASE_AUTH_DOMAIN)[\"']?\s*:", obj) \
+                and re.search(r"(?<![\w])(?:projectId|FIREBASE_PROJECT_ID)[\"']?\s*:", obj):
             return True
     return False
 
@@ -1460,7 +1528,8 @@ def demotion(kind, value, name, occurrences):
     if name and name.upper() == "CLAUDE_CODE_MESSAGING_TOKEN":
         return "local-ipc-token", DEMOTION_KINDS["local-ipc-token"]
     if kind == "google-api-key":
-        pub = [p for p in paths if os.path.basename(p) in _PUBLIC_CLIENT_FILES]
+        pub = [p for o in occurrences for p in o.get("paths", ())
+               if os.path.basename(p) in _PUBLIC_CLIENT_FILES and (o.get("file_tool") or len(o["paths"]) == 1)]
         if pub:
             return "public-client-key", f"public-by-design Firebase client key ({os.path.basename(pub[0])})"
         web = next((o["public_source"] for o in occurrences if o.get("public_source")), None)
@@ -1492,7 +1561,8 @@ _FAKE_WORD = re.compile(r"(?i)(?<![a-z])(?:fake|dummy|example|sample|mock|placeh
                         r"change[-_]me|replace[-_]?me|notreal|not[-_]real|redacted|your)(?![a-z])"
                         r"|^(?:fake|dummy|mock|sample|example|placeholder)")
 _FAKE_SHAPE = re.compile(r"(?i)<[a-z_][\w .:-]*>|\{\{.+\}\}|\$\{\w+\}|^\$\w+$|^%\w+%$|^x{3,}|x{4,}|\*{3,}|\.\.\.|…"
-                         r"|^(.{1,6})\1{2,}$|(.)\2{5,}|0123456|1234567|abcdefg|qwerty")
+                         r"|^(.{1,6})\1{2,}$|(.)\2{5,}")
+_FAKE_RUN = re.compile(r"(?i)0?123456(?:7(?:89?0?)?)?|abcdef(?:g(?:hi?j?)?)?|qwerty(?:uiop)?")
 
 
 def fake_value(value):
@@ -1501,8 +1571,10 @@ def fake_value(value):
     character, a short chunk repeated, three or fewer distinct characters, a vendor's
     published example. Stricter than looks_fake: a short or plain-word value can be a real
     password, so neither counts."""
+    run = sum(len(m.group()) for m in _FAKE_RUN.finditer(value))
     return (any(x in value for x in _DOC_EXAMPLES) or _FAKE_WORD.search(value) is not None
-            or _FAKE_SHAPE.search(value) is not None or len(set(value)) <= 3)
+            or _FAKE_SHAPE.search(value) is not None or len(set(value)) <= 3
+            or run and run * 2 >= len(value))
 
 
 def looks_fake(value):
