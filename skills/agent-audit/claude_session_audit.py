@@ -695,6 +695,9 @@ def fetch_targets(prog, words, i, assigned=None, env=()):
                 o in ("-H", "--header") and v and (v.startswith("@") or _CRED_HEADER.match(v))
                 for o, v in opts),
             "data": any(data.match(o) for o, _ in opts),
+            # a body, upload or header list taken from stdin (@-) or a file
+            "reads": any(re.match(r"-T$|--upload-file|--post-file|--body-file", o)
+                         or v and re.search(r"(?:^|=)[@<]", v) for o, v in opts),
             "outputs": [v for o, v in opts if v and outs.match(o)]}
 
 
@@ -890,16 +893,16 @@ _RUNS_OTHERS = {"sed", "awk", "gawk", "mawk", "find", "fd", "source", ".", "tmux
 
 
 def _net_or_unknown(prog, words, i, full, quoted):
-    """For PROVIDER, which must account for every command in the call, a command the
-    secret didn't reach: the program's name when it can send data, None when it is known
-    to stay local."""
+    """For PROVIDER, which must account for every command in the call besides curl and
+    wget: the program's name when it can send data, None when it is known to stay local."""
     if prog is None:
         return None if i >= len(words) else "a command it can't name"
     if prog in LOCAL_PROGS and prog not in _RUNS_OTHERS:
         return None
     if prog == "openssl" and len(words) > i + 1 and words[i + 1] in OPENSSL_LOCAL:
         return None
-    if prog in INTERPRETERS and _interpreter_args(prog, words, i)[0] in ("code", "stdin"):
+    mode = _interpreter_args(prog, words, i)[0] if prog in INTERPRETERS else None
+    if mode == "code" or mode == "stdin" and any(w.startswith("__HEREDOC_") for w in words):
         return prog if runs_net_code(prog, words, i, full, quoted) else None
     return prog
 
@@ -1187,7 +1190,7 @@ class SinkClassifier:
         exported, base, found = False, cwd, False
         allowed, active = literal_assignments(pipelines, text), {}
         ctx = {"vars": active, "quoted": quoted_heredocs(text), "reached": collections.Counter(),
-               "unreached": collections.Counter(),
+               "others": collections.Counter(),
                "env": [w for p in pipelines for ws in p for w in ws if re.match(r"(?i)(?:https?|all|ftp)_proxy=", w)]}
         for pipe in pipelines:
             fed = False  # the secret reached this pipeline's stdin
@@ -1206,9 +1209,11 @@ class SinkClassifier:
                                                         "readonly", "set")):
                     exported = True  # a variable now holds it for every later command
                     continue
+                if prog not in FETCH_PROGS and (x := _net_or_unknown(prog, words, i, full, ctx["quoted"])):
+                    ctx["others"][x] += 1
                 if not (holder or fed or exported):
-                    if x := _net_or_unknown(prog, words, i, full, ctx["quoted"]):
-                        ctx["unreached"][x] += 1
+                    if prog in FETCH_PROGS:
+                        ctx["others"][prog] += 1
                     continue
                 via_env = exported and not holder and not fed
                 ctx["reached"][prog] += 1
@@ -1234,13 +1239,13 @@ class SinkClassifier:
                 text.count(os.path.basename(f) or f) > 1 for f in files):
             result = (UNSURE, NET_CODE_OUT)  # the file is used again: run, sent or copied
         return self._backstop(cmd, ph, result or (LOCAL, "shell variable only"), files, ctx["reached"],
-                              ctx["unreached"])
+                              ctx["others"])
 
-    def _backstop(self, cmd, ph, result, files, reached=None, unreached=None):
+    def _backstop(self, cmd, ph, result, files, reached=None, others=None):
         """At least OUTWARD-UNSURE when an outward command follows the secret and the
-        command passes data in a way the parse doesn't follow. For PROVIDER, which needs
-        every command the secret reached parsed: any outward command the parse didn't
-        reach."""
+        command passes data in a way the parse doesn't follow. For PROVIDER, any
+        other command in the call that isn't known to stay local, and any curl or wget the
+        parse didn't reach."""
         if result[0] not in QUIET_CLASSES:
             return result
         if re.search(r"/dev/(?:tcp|udp)/", cmd):
@@ -1250,7 +1255,8 @@ class SinkClassifier:
                  if not (result[0] == STORED and m.group(3) == "secret")]
         if result[0] == PROVIDER:  # every outward command in it, the secret's own included
             words = collections.Counter(m.group(1) or "git/gh" for m in _LATER_OUTWARD.finditer(cmd))
-            if unreached or any(n > (reached or {}).get(w, 0) for w, n in words.items()):
+            if others or re.search(r"[<>]\(", cmd) \
+                    or any(n > (reached or {}).get(w, 0) for w, n in words.items()):
                 return UNSURE, "network use later in the command that the parse doesn't follow"
             return result
         m = later[0] if later else None
@@ -1272,6 +1278,8 @@ class SinkClassifier:
         if not (hosts and provider and all(provider_host(provider, h) for h in hosts)):
             return out
         if provider == "google" and any(re.search(r"(?i)/(?:upload|storage)/", u) for u in f["urls"]):
+            return out
+        if f["reads"]:
             return out
         carried = [w for w in f["words"] if ph in w]
         if not carried and (holder or not via_env or any(re.search(r"[$`]", w) for w in f["words"])):
@@ -1497,7 +1505,7 @@ HARMLESS = {"names-list", "local-ipc-token", "public-client-key", "test-key",
 def firebase_web_config(text, ph):
     """Whether a Google key is the apiKey of a Firebase web app config: a JSON or JS
     object ({…}) that also holds authDomain and projectId, which every visitor's browser
-    is sent. A .env or YAML line beside such names doesn't count: a server key sits there."""
+    is sent."""
     for m in re.finditer(re.escape(ph), text or ""):
         start = text.rfind("{", max(0, m.start() - 800), m.start())
         end = text.find("}", m.end(), m.end() + 800)
