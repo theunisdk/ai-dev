@@ -892,18 +892,16 @@ _RUNS_OTHERS = {"sed", "awk", "gawk", "mawk", "find", "fd", "source", ".", "tmux
                 "claude-spawn", "claude-rc", "less", "more", "read", "while", "until", "if", "do", "then"}
 
 
-def _net_or_unknown(prog, words, i, full, quoted):
+def _net_or_unknown(prog, words, i):
     """For PROVIDER, which must account for every command in the call besides curl and
-    wget: the program's name when it can send data, None when it is known to stay local."""
+    wget: the program's name unless it is known to stay local. Interpreters count, inline
+    code too: it can load other files or code the parse can't read."""
     if prog is None:
         return None if i >= len(words) else "a command it can't name"
     if prog in LOCAL_PROGS and prog not in _RUNS_OTHERS:
         return None
     if prog == "openssl" and len(words) > i + 1 and words[i + 1] in OPENSSL_LOCAL:
         return None
-    mode = _interpreter_args(prog, words, i)[0] if prog in INTERPRETERS else None
-    if mode == "code" or mode == "stdin" and any(w.startswith("__HEREDOC_") for w in words):
-        return prog if runs_net_code(prog, words, i, full, quoted) else None
     return prog
 
 
@@ -1209,7 +1207,7 @@ class SinkClassifier:
                                                         "readonly", "set")):
                     exported = True  # a variable now holds it for every later command
                     continue
-                if prog not in FETCH_PROGS and (x := _net_or_unknown(prog, words, i, full, ctx["quoted"])):
+                if prog not in FETCH_PROGS and (x := _net_or_unknown(prog, words, i)):
                     ctx["others"][x] += 1
                 if not (holder or fed or exported):
                     if prog in FETCH_PROGS:
@@ -1244,8 +1242,8 @@ class SinkClassifier:
     def _backstop(self, cmd, ph, result, files, reached=None, others=None):
         """At least OUTWARD-UNSURE when an outward command follows the secret and the
         command passes data in a way the parse doesn't follow. For PROVIDER, any
-        other command in the call that isn't known to stay local, and any curl or wget the
-        parse didn't reach."""
+        other command in the call that isn't known to stay local, any command substitution,
+        and any curl or wget the parse didn't reach."""
         if result[0] not in QUIET_CLASSES:
             return result
         if re.search(r"/dev/(?:tcp|udp)/", cmd):
@@ -1255,8 +1253,11 @@ class SinkClassifier:
                  if not (result[0] == STORED and m.group(3) == "secret")]
         if result[0] == PROVIDER:  # every outward command in it, the secret's own included
             words = collections.Counter(m.group(1) or "git/gh" for m in _LATER_OUTWARD.finditer(cmd))
-            if others or re.search(r"[<>]\(", cmd) \
-                    or any(n > (reached or {}).get(w, 0) for w, n in words.items()):
+            if others:
+                return UNSURE, f"{sorted(others)[0]} in the same command, which may send it"
+            if re.search(r"[$<>]\(|`", cmd):
+                return UNSURE, "a command substitution in the same command, which may send it"
+            if any(n > (reached or {}).get(w, 0) for w, n in words.items()):
                 return UNSURE, "network use later in the command that the parse doesn't follow"
             return result
         m = later[0] if later else None
