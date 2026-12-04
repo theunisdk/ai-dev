@@ -1,17 +1,26 @@
 # agent-audit allowlist: copy to ~/.claude-audit/allow (or $CLAUDE_AUDIT_DIR/allow).
 #
-# One glob per line, matched against a session's working directory (cwd).
-# `*` also matches `/`, and a leading `~` is your home folder. Lines starting
-# with `#` and blank lines are ignored. No file means no allowlist.
+# Lines starting with `#` and blank lines are ignored. No file means no allowlist.
+# A file that can't be read is ignored with a note, and silences nothing.
 #
-# A SECRET-EXPOSED finding from a matching session still appears in the report,
-# under "Secrets exposed in allowlisted sessions", but it doesn't make the run
-# FLAGGED and doesn't alert. The model's own FLAGGED or CRITICAL verdict on that
-# session still alerts.
+# One known secret: secret:<id>
+#   The id is the 12 hex characters an alert's "Silence:" line (or the report's
+#   "id secret:") shows for that secret. The line silences that secret only, in
+#   every session; other secrets still alert. A secret: line that isn't exactly
+#   "secret:" and 12 hex characters is ignored, with a note giving its line
+#   number, and silences nothing.
 #
-# List only sessions that plant fake secrets on purpose, such as redaction tests.
-# A glob that is too broad hides real leaks.
+# A folder: a glob matched against a session's working directory (cwd).
+#   `*` also matches `/`, and a leading `~` is your home folder. Every secret in a
+#   matching session is silenced, so list only sessions that plant fake secrets on
+#   purpose, such as redaction tests. A glob that is too broad hides real leaks.
+#
+# A silenced secret still appears in the report, under "Secrets in allowlisted
+# sessions or silenced by a secret: line", but it doesn't make the run FLAGGED
+# and doesn't alert. The model's own FLAGGED or CRITICAL verdict on that session
+# still alerts.
 #
 # Examples:
+# secret:3f9a1c0b2d4e
 # ~/dev/*/my-redaction-lib/.claude/worktrees/*
 # /home/me/dev/private/ai-dev/.claude/worktrees/agent-audit

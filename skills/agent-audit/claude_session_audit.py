@@ -1595,12 +1595,12 @@ def looks_fake(value):
             or len(set(value)) < 6)
 
 
-def summarize_secrets(exposed, red, globs, memory):
+def summarize_secrets(exposed, red, globs, memory, silenced=frozenset()):
     """Group occurrences into distinct secrets (one per placeholder: the same value has the
     same placeholder all run). Each gets its class (the most outward of its occurrences in
     sessions not allowlisted), its demotion, and whether it counts toward the alert: an
-    outward secret that isn't allowlisted and whose demotion isn't harmless (HARMLESS, or
-    a test fixture whose value looks fake)."""
+    outward secret that isn't allowlisted, isn't silenced by its fingerprint in silenced,
+    and whose demotion isn't harmless (HARMLESS, or a test fixture whose value looks fake)."""
     by_ph = {}
     for o in exposed:
         by_ph.setdefault(o["placeholder"], []).append(o)
@@ -1620,21 +1620,25 @@ def summarize_secrets(exposed, red, globs, memory):
         outward = [o for o in live if o["class"] not in QUIET_CLASSES]
         exempt = dem is not None and (dem[0] in HARMLESS or dem[0] == "test-fixture" and fixture_ok and (
             fake_value(value) or all(o.get("fixture_sink") for o in outward)))
-        counts = bool(live) and cls not in QUIET_CLASSES and not exempt
+        fingerprint = memory.fingerprint(value) if memory else None
+        hushed = fingerprint is not None and fingerprint in silenced
+        counts = bool(live) and not hushed and cls not in QUIET_CLASSES and not exempt
         digest = memory.digest(value) if memory else None
         sessions = []
         for o in occ:
             if (o["session"], o["cwd"]) not in sessions:
                 sessions.append((o["session"], o["cwd"]))
         out.append({
-            "placeholder": ph, "type": occ[0]["type"], "class": cls,
+            "placeholder": ph, "type": occ[0]["type"], "name": red.name_of(ph), "class": cls,
             "demotion": dem[0] if dem else None, "demotion_reason": dem[1] if dem else None,
-            "counts": counts, "allowlisted": not live,
+            "counts": counts, "allowlisted": not live or hushed, "silenced": hushed,
+            "fingerprint": fingerprint,
             "repeat": memory is not None and memory.alerted_recently(digest),
             "_digest": digest, "_id": memory.record_id(value) if memory else None,
             "sessions": sessions,
             "occurrences": [dict({k: o[k] for k in ("t", "session", "cwd", "where", "tool", "class",
                                                     "sink", "detail")},
+                                 user_pasted=o.get("user_pasted", False),
                                  live=not allowlisted(o["cwd"], globs)) for o in occ]})
     order = {OUTWARD: 0, UNSURE: 1, PROVIDER: 2, STORED: 3, LOCAL: 4}
     out.sort(key=lambda s: (not s["counts"], order[s["class"]], s["placeholder"]))
@@ -1714,27 +1718,42 @@ def result_text(content, dropped=None):
 
 
 # ---------------------------------------------------------------- alert volume
+FINGERPRINT_HEX = 12
+SECRET_LINE = re.compile(r"secret:([0-9a-fA-F]{%d})" % FINGERPRINT_HEX)
+
+
 def load_allowlist(d, notes):
-    """cwd globs from <audit dir>/allow, one per line, # for comments. No file means
-    no allowlist; a file that can't be read is noted and ignored."""
+    """(cwd globs, secret fingerprints) from <audit dir>/allow, one per line, # for
+    comments; a secret:<fingerprint> line silences that one secret. No file means no
+    allowlist; a file that can't be read, or a secret: line that doesn't parse, is noted
+    and ignored."""
     f = d / "allow"
     try:
         text = f.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return []
+        return [], set()
     except (OSError, UnicodeDecodeError) as ex:
         notes.append(f"allowlist {f} unreadable ({type(ex).__name__}), ignored")
-        return []
-    globs = []
-    for line in text.splitlines():
-        g = os.path.expanduser(line.strip())
+        return [], set()
+    globs, fingerprints = [], set()
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if s[:7].lower() == "secret:":  # the line itself is never echoed: it may hold a value
+            m = SECRET_LINE.fullmatch(s)
+            if m:
+                fingerprints.add(m.group(1).lower())
+            else:
+                notes.append(f"allowlist line {n} is not secret:<{FINGERPRINT_HEX} hex "
+                             "characters>, ignored")
+            continue
+        g = os.path.expanduser(s)
         if not g or g.startswith("#"):
             continue
         if fnmatch.fnmatchcase("/", g) or fnmatch.fnmatchcase("/x/y", g):
             notes.append(f"allowlist glob {g!r} matches any path, ignored")
         else:
             globs.append(g)
-    return globs
+    return globs, fingerprints
 
 
 def allowlisted(cwd, globs):
@@ -1815,6 +1834,14 @@ class AlertMemory:
             return None
         return hmac.new(self.key, b"digest-record\0" + value.encode("utf-8", "surrogatepass"),
                         hashlib.sha256).hexdigest()[:16]
+
+    def fingerprint(self, value):
+        """The short id an alert shows and an allow line secret:<id> names, derived apart
+        from the other two."""
+        if self.key is None:
+            return None
+        return hmac.new(self.key, b"allow-secret\0" + value.encode("utf-8", "surrogatepass"),
+                        hashlib.sha256).hexdigest()[:FINGERPRINT_HEX]
 
     def save_key(self):
         """Write a new key (O_EXCL: a key another run just wrote is not overwritten)."""
@@ -2671,13 +2698,215 @@ def repo_of(cwd):
     return f"{m.group(1)}/{m.group(2)}" if m else os.path.basename(cwd.rstrip("/")) or cwd
 
 
-def secret_item(x):
-    occ = next((o for o in x["occurrences"] if o["class"] == x["class"] and o.get("live", True)),
-               x["occurrences"][0])
-    more = len({s for s, _ in x["sessions"]}) - 1
-    return (f"SECRET {'outward' if x['class'] == OUTWARD else 'maybe outward'} {x['placeholder']}: "
-            f"{x['type']} via {cut_words(occ['sink'], 80)} — {repo_of(occ['cwd'])}, session "
-            f"{occ['session'][:8]}" + (f" (+{more} more)" if more > 0 else ""))
+KIND_WORDS = {
+    "private-key": "a private key", "jwt": "a login token (JWT)",
+    "anthropic-key": "an Anthropic API key", "openai-key": "an OpenAI API key",
+    "github-token": "a GitHub token", "aws-access-key": "an AWS access key",
+    "slack-token": "a Slack token", "stripe-key": "a Stripe live key",
+    "stripe-test-key": "a Stripe test key", "google-api-key": "a Google API key",
+    "google-oauth-token": "a Google OAuth token", "google-refresh-token": "a Google refresh token",
+    "sendgrid-key": "a SendGrid key", "supabase-token": "a Supabase token", "npm-token": "an npm token",
+    "gitlab-token": "a GitLab token", "posthog-project-key": "a PostHog key",
+    "telegram-bot-token": "a Telegram bot token", "bearer-token": "a bearer token",
+    "url-password": "a password in a URL", "env-secret": "a secret variable",
+    "config-secret": "a secret setting"}
+ROTATE_AT = {  # provider -> where its keys are revoked and reissued
+    "google": "console.cloud.google.com/apis/credentials", "openai": "platform.openai.com/api-keys",
+    "anthropic": "console.anthropic.com/settings/keys", "github": "github.com/settings/tokens",
+    "stripe": "dashboard.stripe.com/apikeys", "slack": "api.slack.com/apps",
+    "gitlab": "gitlab.com/-/user_settings/personal_access_tokens",
+    "telegram": "@BotFather (/revoke)", "aws": "the AWS IAM console"}
+SOURCE_WHERE = ("tool result", "structured tool result", "user prompt", "queued message",
+                "attachment", "system entry")  # entries that bring text into a session
+_NET_SINK = re.compile(r"network \(([^)]*)\)(?: to (.+))?$")
+
+
+def secret_words(x):
+    """What the secret is, in plain words: its type, or the variable it was assigned to."""
+    name = x.get("name")
+    if name and x["type"] == "env-secret":
+        return f"the {name} variable"
+    if name and x["type"] == "config-secret":
+        return f"the {name} setting"
+    return KIND_WORDS.get(x["type"], x["type"])
+
+
+def rotate_at(x):
+    provider = provider_of(x["type"], x.get("name")) or ("aws" if x["type"] == "aws-access-key" else None)
+    return ROTATE_AT.get(provider)
+
+
+def _home(path):
+    home = str(Path.home())
+    return "~" + path[len(home):] if home != "/" and (path == home or path.startswith(home + "/")) else path
+
+
+def source_words(o):
+    """Where an occurrence that brought the secret into the session got it from."""
+    where, d, tool = o["where"], one_line(o["detail"] or ""), o["tool"]
+    if where.startswith(("user prompt", "queued message")):
+        return "you pasted it into the chat" if o.get("user_pasted") else "a prompt from another agent"
+    if not tool:
+        m = re.search(r"\(([^)]*)\)", where)
+        tool = m.group(1) if m else None
+    if d and tool in ("Read", "NotebookRead"):
+        return f"the file {cut_words(_home(d), 90)}"
+    if d and tool == "WebFetch":
+        return f"the web page {cut_words(d, 90)}"
+    if d and tool in ("Bash", "Monitor"):
+        if re.search(r"(?<![\w-])doppler(?![\w-])", d):
+            return f"Doppler ({cut_words(d, 70)})"
+        hosts = [h for h in (url_host(u) for u in re.findall(r"https?://[^\s\"'`)<>|;]+", d)) if h]
+        if hosts and re.search(r"(?<![\w-])(?:curl|wget)(?![\w-])", d):
+            return f"a download from {', '.join(dict.fromkeys(hosts[:2]))}"
+        return f"the output of: {cut_words(_home(d), 80)}"
+    if d:
+        return f"what {tool or 'a tool'} returned ({cut_words(_home(d), 70)})"
+    if where.startswith(("tool result", "structured tool result")):
+        return f"the output of a {tool or 'tool'} call"
+    return where
+
+
+def secret_source(x, event):
+    """Where the secret first came into the event's session, before the event: a file, a
+    download, a paste, Doppler, ... Else the first such place in another session. None when
+    the run never saw it come in (it was in the session before the window, or the agent
+    wrote it itself)."""
+    occ = x["occurrences"]
+    i = next((k for k, o in enumerate(occ) if o is event), len(occ))
+    for pool, tag in (([o for o in occ[:i] if o["session"] == event["session"]], ""),
+                      ([o for o in occ if o["session"] != event["session"]], " (in another session)")):
+        came = [o for o in pool if o["where"].startswith(SOURCE_WHERE)]
+        pick = next((o for o in came if o["detail"] or o.get("user_pasted")), came[0] if came else None)
+        if pick is not None:
+            return source_words(pick) + tag
+    return None
+
+
+def destination(cls, sink, detail):
+    """(where it went or None, how) for an OUTWARD sink; None when no site is named."""
+    m = _NET_SINK.match(sink)
+    if m:
+        return m.group(2), m.group(1)
+    if cls != OUTWARD:
+        return None, sink
+    if sink.startswith("git commit"):
+        return "a git commit, public once pushed", sink
+    if re.match(r"git \w", sink):
+        return "a git remote", sink
+    if sink.startswith("gh "):
+        return "GitHub", f"{sink} (in its text)"
+    if sink.endswith("to a git-tracked file"):
+        return "a git-tracked file, public once pushed", sink
+    if sink == OUTWARD_TOOLS["WebFetch"]:
+        return url_host(detail), sink
+    if sink.startswith("message ("):
+        return "a message", sink
+    return None, sink
+
+
+def unsure_why(sink):
+    """Why an OUTWARD-UNSURE sink may have sent it, as a clause."""
+    m = re.fullmatch(r"(\S+) CLI", sink)
+    if m:
+        return f"it was passed to {m.group(1)}, which can send data off this machine"
+    m = re.fullmatch(r"passed to (.+)", sink)
+    if m:
+        return f"it was passed to {m.group(1)}, which may send it"
+    return sink
+
+
+def _event(x):
+    return next((o for o in x["occurrences"] if o["class"] == x["class"] and o.get("live", True)),
+                x["occurrences"][0])
+
+
+def _and(words):
+    words = list(dict.fromkeys(words))
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _sentence(text, n):
+    text = cut_words(text, n)
+    return text if text.endswith(("…", ".", "?", "!")) else text + "."
+
+
+def plain_secret_item(group):
+    """One alert item, in short lines, for the secrets sent in one event: what was sent from
+    which session, where to and how, where it came from, what to do, and each one's id."""
+    event = _event(group[0])
+    cls = OUTWARD if any(x["class"] == OUTWARD for x in group) else UNSURE
+    lead_event = _event(next(x for x in group if x["class"] == cls))
+    n = len(group)
+    what = (secret_words(group[0]) if n == 1
+            else f"{n} secrets ({_and(secret_words(x) for x in group)})")
+    more = max(len({s for s, _ in x["sessions"]}) for x in group) - 1
+    where = (f"{repo_of(event['cwd'])}, session {event['session'][:8]}"
+             + (f" (also in {more} other session{'s' if more > 1 else ''})" if more > 0 else ""))
+    sources = [secret_source(x, _event(x)) or "source unknown" for x in group]
+    bare = lambda x: re.sub(r"^(?:an?|the) ", "", secret_words(x))
+    came = (sources[0] if len(set(sources)) == 1
+            else "; ".join(f"{bare(x)}: {src}" for x, src in zip(group, sources)))
+    came = _sentence(f"It came from {came}" if came != "source unknown" else "Source unknown", 190)
+    it = "it" if n == 1 else "them"
+    places = [rotate_at(x) for x in group]
+    rotate = (f"at {places[0]}" if places[0] and len(set(places)) == 1
+              else f"where {'it was' if n == 1 else 'each was'} issued")
+    look = f"claude -r {event['session']}"
+    if cls == OUTWARD:
+        dest, how = destination(cls, lead_event["sink"], lead_event["detail"])
+        site = _NET_SINK.match(lead_event["sink"]) or lead_event["sink"] == OUTWARD_TOOLS["WebFetch"]
+        lines = [f"{'Sent to an unknown site' if site else 'Sent off this machine'} (act now): "
+                 f"{what}, from {where}.",
+                 _sentence(f"It went to {cut_words(dest or 'an unknown destination', 60)} "
+                           f"via {cut_words(how, 60)}", 130),
+                 came,
+                 f"If you didn't expect this, rotate {it} {rotate} and look at the session "
+                 f"from its folder: {look}"]
+    else:
+        lines = [f"Maybe sent (check): {what}, from {where}.",
+                 _sentence("The audit can't tell whether it was sent (unknown destination): "
+                           + unsure_why(lead_event["sink"]), 190),
+                 came,
+                 f"Look at the session from its folder: {look}. If it was sent, rotate {it} {rotate}."]
+    if len(lines[1]) + len(came) < LINE_CHARS:  # short enough to share a line
+        lines[1:3] = [f"{lines[1]} {came}"]
+    ids = [f"secret:{x['fingerprint']}" for x in group if x.get("fingerprint")]
+    lines.append(f"Silence: {', '.join(ids)}" if len(ids) == n
+                 else "Silence: no id (alert.key unreadable), so it can't be silenced")
+    return "\n".join(lines)
+
+
+def fallback_secret_item(group, ex):
+    """The item when plain_secret_item fails: it still names what it can and alerts."""
+    s = group[0]["occurrences"][0] if group and group[0].get("occurrences") else {}
+    return (f"Secret sent or maybe sent (the alert text failed: {type(ex).__name__}): "
+            f"{', '.join(str(x.get('type')) for x in group)}, from {repo_of(s.get('cwd'))}, "
+            f"session {str(s.get('session'))[:8]}.\nSource unknown, unknown destination: see the report.\n"
+            "Ask any Claude session what the audit found, and rotate the key if you didn't expect this.")
+
+
+def secret_items(secrets):
+    """One item per event (the same session and command or sink), naming every secret in it."""
+    try:
+        groups = {}
+        for x in secrets:
+            e = _event(x)
+            groups.setdefault((e["session"], e["detail"] or e["sink"]), []).append(x)
+        groups = list(groups.values())
+    except Exception:  # a grouping bug never drops a secret: one item each
+        groups = [[x] for x in secrets]
+    items = []
+    for g in groups:
+        try:
+            items.append(plain_secret_item(g))
+        except Exception as ex:
+            try:
+                items.append(fallback_secret_item(g, ex))
+            except Exception:
+                items.append("Secret sent or maybe sent (the alert text failed). Source unknown, "
+                             "unknown destination: ask any Claude session what the audit found.")
+    return items
 
 
 def finding_item(e, repos):
@@ -2709,17 +2938,26 @@ def clip_keeping_tail(text, room, cut=cut_words):
     return cut(text, room)
 
 
-def alert_message(red, host, items, later, report_name, repeats=0):
-    """The immediate alert: one short bullet per thing that needs the user, redacted, each
-    at most LINE_CHARS and the whole kept under ALERT_LIMIT."""
+def alert_message(red, host, items, later, report_name, repeats=0, allow_file=None):
+    """The immediate alert: one bullet per thing that needs the user, redacted. A secret
+    item's lines are its bullet's, each at most LINE_CHARS; the whole is kept under
+    ALERT_LIMIT by leaving whole items to the report. allow_file, when given, is named in
+    the line that says how to silence a known secret."""
     head = (f"🔴 Claude audit ({host}): {len(items)} need{'s' if len(items) == 1 else ''} you"
             if any(not i.startswith("Review incomplete") for i in items)
             else f"⚠️ Claude audit ({host}): review incomplete")
     cut = lambda t, n: red.clean(cut_words(t, n))
-    bullets = [f"• {clip_keeping_tail(red.clean(one_line(i)), LINE_CHARS, cut)}"
-               for i in items]
-    tail = (([f"Not urgent, in the daily digest: {later}"] if later else [])
-            + ([f"Already alerted: {repeats} repeat(s)"] if repeats else []) + [f"Report: {report_name}"])
+    bullets = []
+    for i in items:
+        lines = [l.strip() for l in i.splitlines() if l.strip()] or [""]
+        bullets.append("\n".join(("• " if k == 0 else "  ")
+                                 + clip_keeping_tail(red.clean(l), LINE_CHARS, cut)
+                                 for k, l in enumerate(lines)))
+    tail = (([cut(f"Not urgent, in the daily digest: {later}", NOTE_LIMIT)] if later else [])
+            + ([f"Already alerted: {repeats} repeat(s)"] if repeats else [])
+            + ([f"Known and fine? Put its secret:… line in {allow_file} to stop alerts for that secret only."]
+               if allow_file else [])
+            + [f'More: ask any Claude session "what did audit {Path(report_name).stem} find?"'])
     shown = min(len(bullets), ALERT_ITEMS)
     while True:
         rest = len(bullets) - shown
@@ -3224,6 +3462,8 @@ def secrets_section(live, spared):
                 + (f"; demoted: {x['demotion_reason']}" if x["demotion"] else "")
                 + ("; repeat: already alerted in the last 24h" if x["counts"] and x["repeat"]
                    else "; new" if x["counts"] else "")
+                + ("; silenced by its secret: line in allow" if x.get("silenced") else "")
+                + (f"; id secret:{x['fingerprint']}" if x.get("fingerprint") else "")
                 + "; sessions: " + ", ".join(f"{s[:8]} ({c or '?'})" for s, c in x["sessions"]))
         out = [o for o in x["occurrences"] if o["class"] != LOCAL]
         local = [o for o in x["occurrences"] if o["class"] == LOCAL]
@@ -3256,8 +3496,8 @@ def secrets_section(live, spared):
         block += ("\n### Local only: entered the transcript and the model's context, not sent "
                   "anywhere\n" + "\n".join(map(entry, local)))
     if spared:
-        block += ("\n\n## Secrets in allowlisted sessions (reported only: they don't flag the "
-                  "run or alert)\n" + "\n".join(map(entry, spared)))
+        block += ("\n\n## Secrets in allowlisted sessions or silenced by a secret: line (reported "
+                  "only: they don't flag the run or alert)\n" + "\n".join(map(entry, spared)))
     return block
 
 
@@ -3328,9 +3568,9 @@ def run(args, red, host):
         notes.append("read but not shown: " + ", ".join(
             f"{n} {k}" for k, n in sorted(dropped.items())))
 
-    globs = load_allowlist(audit_dir(), notes)
+    globs, silenced = load_allowlist(audit_dir(), notes)
     memory = AlertMemory(sd, now, notes) if sd and exposed else None
-    distinct = summarize_secrets(exposed, red, globs, memory)
+    distinct = summarize_secrets(exposed, red, globs, memory, silenced)
     live = [x for x in distinct if not x["allowlisted"]]
     spared = [x for x in distinct if x["allowlisted"]]
     counted = [x for x in live if x["counts"]]  # outward, not exempt: flags the run
@@ -3447,7 +3687,7 @@ def run(args, red, host):
     for k, t in problems:
         groups.setdefault(problem_key(k, t), (k, []))[1].append(t)
     due = [k for k in groups if problem_memory is None or problem_memory.due(k)]
-    items = ([secret_item(x) for x in new_secrets]
+    items = (secret_items(new_secrets)
              + [f"CRITICAL verdict: {short_note(s)}" for s in critical]
              + [finding_item(e, repos) for e in urgent]
              + [f"FLAGGED, but no finding could be parsed: {short_note(s)}" for s in unparsed]
@@ -3497,7 +3737,8 @@ def run(args, red, host):
                 + "".join(f"; {red.clean(n)}" for n in notes + review_notes)
                 + ("; last_run not advanced" if problems else "") + "\n")
     stdout_line = f"{verdict}: {report}"
-    alert = alert_message(red, host, items, later, report.name, repeat_findings + repeats)
+    alert = alert_message(red, host, items, later, report.name, repeat_findings + repeats,
+                          _home(str(audit_dir() / "allow")) if new_secrets else None)
     guard("the timeline", timeline_doc)
     guard("the report", report_doc)
     guard("audit.log", log_line)
