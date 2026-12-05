@@ -425,20 +425,42 @@ _NET_CALL = (
     r"\bsystem\s*\(|/dev/(?:tcp|udp)/|\bgh\s|\bgit\s+(?:push|commit)|"
     r"(?<![\w./-])(?:curl|wget|nc|ssh|scp|rsync|tg-notify|sendme|sendmail)(?![\w.-])")
 _NET_CODE = re.compile(_NET_CALL + r"|https?://")
-# Code text that can reach the network (net_code): a known call, or a URL outside a string
-# literal. A URL only inside string literals is data unless something here can open it.
+# A URL only inside string literals is data (net_code) when the code is plainly local: it
+# calls only these or functions it defines, and imports only modules that stay local.
 _CODE_NET_CALL = re.compile(_NET_CALL + r"|\bhttps?\.(?:request|get)\b|['\"](?:node:)?https?['\"]")
-_URL_OPENERS = re.compile(
-    r"(?i)\b(?:got|ky|superagent|needle|undici|ofetch|request|urlopen|file_get_contents|fopen|"
-    r"curl_init|open-uri|openuri|lwp|faraday|httparty|restclient|httpclient|webclient|"
-    r"httpurlconnection|openconnection|openstream|urlsession|nsurl|reqwest|ureq|hyper|httplib2|"
-    r"pycurl|treq|tornado|webbrowser|websocket|eventsource|sendbeacon|ajax|download|upload|"
-    r"aria2c|lynx|w3m|httpie|xh)\b|\bURI\.open|HTTP::Tiny|\bhttp\.(?:Get|Post|Head|NewRequest|"
-    r"PostForm)\b|\$\.(?:get|post)\b|\b(?:open|import)\s*\(|\.(?:get|post|put|patch|head|send)\s*\(")
+_LOCAL_CALLS = frozenset("""
+    if for while switch catch function return typeof await yield elif with not and or in print len str
+    int float bool list dict set tuple range enumerate zip sorted reversed min max sum any all isinstance
+    repr format join split rsplit strip lstrip rstrip replace replaceAll startswith endswith startsWith
+    endsWith lower upper toLowerCase toUpperCase encode decode hex hexdigest digest update sha256
+    createHash urandom token_hex token_urlsafe b64encode b64decode randomBytes randomUUID randint choice
+    log error warn info stringify parse dumps loads String Number Boolean Array Object Math Date RegExp
+    Error Set Map Symbol BigInt parseInt parseFloat isNaN isFinite encodeURIComponent decodeURIComponent
+    encodeURI decodeURI atob btoa toString slice substring substr trim trimStart trimEnd includes indexOf
+    lastIndexOf match matchAll search fullmatch findall finditer sub compile escape map filter forEach
+    reduce some every find findIndex flat flatMap push pop shift unshift concat sort reverse keys values
+    entries items append extend count padStart padEnd repeat charAt charCodeAt codePointAt fromCharCode
+    at assign freeze isArray from of floor ceil round random abs pow trunc now toFixed toISOString
+    getTime assert ok equal strictEqual deepEqual deepStrictEqual notEqual throws expect toBe toEqual
+    toContain toMatch toThrow describe it""".split())
+_LOCAL_IMPORTS = frozenset("crypto fs fs/promises path util assert assert/strict buffer os url querystring "
+                           "string_decoder".split())
+_CALLED = re.compile(r"([A-Za-z_$][\w$]*)[!?]?\s*\(")
+_DEFINED = re.compile(r"\b(?:function\*?|def)\s+([A-Za-z_$][\w$]*)"
+                      r"|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|function\b|lambda\b)")
+# a call on a computed value (obj['post'](…), (0, f)(…)) or a tagged template (got`…`)
+_OPAQUE_CALL = re.compile(r"[\])]\s*\(|[A-Za-z_$][\w$]*`")
+_JS_IMPORT = re.compile(r"\b(?:from|import)\s*['\"]([^'\"]*)['\"]")
+_PY_IMPORT = re.compile(r"(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([\w., \t]+))")
 _URL = re.compile(r"https?://")
 # Shell hands its strings to whatever command runs next, so a URL in one is never just data.
 _SHELL_TEXT = re.compile(r"(?m)^#!.*\b(?:ba|z|da|k)?sh\b|^[ \t]*(?:export[ \t]+|local[ \t]+|readonly[ \t]+)?"
                          r"[A-Za-z_]\w*=[\"']?https?://")
+# a line that reads as a command and its arguments (mytool --url "…", irm '…')
+_SHELL_LINE = re.compile(r"(?m)^[ \t]*(?!(?:const|let|var|return|await|yield|import|export|from|new|typeof|"
+                         r"throw|case|else|do|del|assert|raise|pass|global|nonlocal|async|def|class|function|"
+                         r"elif|if|for|while|with|try|except|finally|lambda|not)\b)"
+                         r"[A-Za-z_][\w.-]*[ \t]+(?:-{1,2}\w|['\"`$/~]|[A-Za-z_])")
 
 
 def _in_string(text, pos):
@@ -457,14 +479,27 @@ def _in_string(text, pos):
     return quote is not None
 
 
+def _plainly_local(text):
+    """Whether code only calls _LOCAL_CALLS or functions it defines, imports only local
+    modules, and has no line that reads as a shell command. Anything unknown is not."""
+    if _SHELL_TEXT.search(text) or _SHELL_LINE.search(text) or _OPAQUE_CALL.search(text):
+        return False
+    defined = {a or b for a, b in _DEFINED.findall(text)}
+    if any(n not in _LOCAL_CALLS and n not in defined for n in _CALLED.findall(text)):
+        return False
+    if any(re.sub(r"^node:", "", m) not in _LOCAL_IMPORTS for m in _JS_IMPORT.findall(text)):
+        return False
+    mods = [m for a, b in _PY_IMPORT.findall(text) for m in ([a] if a else re.split(r"[\s,]+", b.strip()))]
+    return all(m.split(".")[0] in _PY_LOCAL_MODULES for m in mods if m)
+
+
 def net_code(text):
-    """Whether code text can reach the network: a known network call, or a URL that isn't
-    only inside string literals, or one in a string beside something that can open it."""
+    """Whether code text can reach the network: a known network call, or a URL, unless
+    every URL is inside a string literal and the code is plainly local."""
     if _CODE_NET_CALL.search(text):
         return True
     urls = [m.start() for m in _URL.finditer(text)]
-    return bool(urls) and (not all(_in_string(text, p) for p in urls)
-                           or _URL_OPENERS.search(text) is not None or _SHELL_TEXT.search(text) is not None)
+    return bool(urls) and not (all(_in_string(text, p) for p in urls) and _plainly_local(text))
 # An outward command after the secret appears, for the case the parse loses the data flow
 # (a variable, a $(…), a group or loop, a temp file).
 _LATER_OUTWARD = re.compile(
@@ -839,7 +874,7 @@ def runs_net_code(prog, words, i, full, quoted=frozenset()):
                 code = full[docs[0]]
         if code is not None:
             return python_net(code)
-    return net_code(" ".join(full))
+    return net_code("\n".join(full))
 
 
 def quoted_heredocs(text):
@@ -1564,24 +1599,29 @@ def firebase_web_config(text, ph):
 def demotion(kind, value, name, occurrences):
     """(key, reason) when a secret is test data, public by design or not a real value;
     None otherwise. occurrences carry "paths", "file_tool", "user_pasted", "companions".
-    A HARMLESS demotion wins over the others: a fake or public value never alerts because
-    it also showed up under a test path or in a paste."""
+    HARMLESS demotions win over a test fixture, so a fake or public value never alerts
+    because it also showed up under a test path. A paste beats a lone AWS key ID: its
+    secret key may sit beside it in a form no rule reads."""
     harmless = _harmless_demotion(kind, value, name, occurrences)
     if harmless:
         return harmless
+    if any(o.get("user_pasted") for o in occurrences):
+        return "user-pasted", DEMOTION_KINDS["user-pasted"]
+    if kind == "aws-access-key" and not any(
+            {"env-secret", "config-secret"} & set(o.get("companions", ())) for o in occurrences):
+        return "aws-key-id-alone", DEMOTION_KINDS["aws-key-id-alone"]
     file_paths = [p for o in occurrences if o.get("file_tool") for p in o.get("paths", ())]
     read_paths = [p for o in occurrences if o.get("file_tool") or o["where"].startswith("tool result")
                   for p in o.get("paths", ())]
     fixture = [p for p in read_paths if _FIXTURE_PATH.search(p)]
     if fixture and not any(not _FIXTURE_PATH.search(p) for p in file_paths):
         return "test-fixture", f"test fixture (seen with {fixture[0]})"
-    if any(o.get("user_pasted") for o in occurrences):
-        return "user-pasted", DEMOTION_KINDS["user-pasted"]
     return None
 
 
 def _harmless_demotion(kind, value, name, occurrences):
-    """The HARMLESS demotion that applies, as (key, reason), or None."""
+    """The HARMLESS demotion that applies, as (key, reason), or None; demotion checks
+    the lone AWS key ID."""
     paths = [p for o in occurrences for p in o.get("paths", ())]
     if kind in _GENERIC_KINDS and re.fullmatch(r"[(\[{'\"]*[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+[)\]}'\",]*",
                                                value) \
@@ -1601,9 +1641,6 @@ def _harmless_demotion(kind, value, name, occurrences):
         return "test-key", "Stripe test-mode key"
     if kind == "posthog-project-key":
         return "public-project-key", DEMOTION_KINDS["public-project-key"]
-    if kind == "aws-access-key" and not any(
-            {"env-secret", "config-secret"} & set(o.get("companions", ())) for o in occurrences):
-        return "aws-key-id-alone", DEMOTION_KINDS["aws-key-id-alone"]
     docs = [p for p in paths if _DOC_PATH.search(p)]
     where = " in README/docs text" if docs else ""
     if fake_value(value):
@@ -3863,7 +3900,7 @@ def run(args, red, host):
     guard("the report", report_doc)
     guard("audit.log", log_line)
     guard("stdout", stdout_line)
-    guard("the alert", alert)
+    guard("the alert", alert, *digest_items)
 
     later_lines = []
     if memory and memory.new_key and any(x["fingerprint"] for x in distinct):
@@ -3938,16 +3975,26 @@ def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report
                 lines.append(f"DIGEST-RECORD-FAILED could not write alert.key ({type(ex).__name__}); "
                              "distinct secret counts may be high")
                 record["ids_off"] = True
-        guard("the digest record", json.dumps(record, sort_keys=True, ensure_ascii=False))
-        with digest_lock(sd):  # an overlapping run neither sends it twice nor loses a record
-            err = DigestStore(sd, now).append(record)
-            if err:
-                lines.append(f"DIGEST-RECORD-FAILED {err}; this run is missing from the digest")
-                if digest_items:
-                    lines += alert_lost_digest_items(args, host, red, digest_items, report)
-            if args.digest_hour is not None:
-                lines += send_digest(args, host, sd, now, args.digest_hour, red,
-                                     f"this run's record was lost: {err}" if err else None)
+        recorded = False
+        try:
+            guard("the digest record", json.dumps(record, sort_keys=True, ensure_ascii=False))
+            with digest_lock(sd):  # an overlapping run neither sends it twice nor loses a record
+                err = DigestStore(sd, now).append(record)
+                recorded = err is None
+                if err:
+                    lines.append(f"DIGEST-RECORD-FAILED {err}; this run is missing from the digest")
+                    if digest_items:
+                        lines += alert_lost_digest_items(args, host, red, digest_items, report)
+                if args.digest_hour is not None:
+                    lines += send_digest(args, host, sd, now, args.digest_hour, red,
+                                         f"this run's record was lost: {err}" if err else None)
+        except Exception as ex:
+            if digest_items and not recorded:
+                lines.append(f"DIGEST-RECORD-FAILED {type(ex).__name__}; this run is missing from the digest")
+                lines += alert_lost_digest_items(args, host, red, digest_items, report)
+            with (sd / "audit.log").open("a") as fh:
+                fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
+            raise
     if lines:
         with (sd / "audit.log").open("a") as fh:
             fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
@@ -3957,8 +4004,12 @@ def alert_lost_digest_items(args, host, red, items, report):
     """Alert now the digest's secret items whose record was lost; returns audit.log lines."""
     if not args.on_flag:
         return []
-    text = alert_message(red, host, items, "", Path(report).name, 0, _home(str(audit_dir() / "allow")))
-    guard("the alert", text)
+    try:
+        text = alert_message(red, host, items, "", Path(report).name, 0, _home(str(audit_dir() / "allow")))
+        guard("the alert", text)
+    except Exception:
+        text = (f"🔴 Claude audit ({host}): {len(items)} maybe-sent secret(s) could not be recorded for "
+                f"the digest.\nMore: ask any Claude session \"what did audit {Path(report).stem} find?\"")
     failed = fire_alerts(args.on_flag, {"alert": text, "report": report, "verdict": "FLAGGED"})
     return [f"ALERT-FAILED {p}" for p in failed] or [f"ALERT sent: {len(items)} digest item(s) whose record was lost"]
 

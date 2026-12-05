@@ -288,7 +288,7 @@ class SecretsTest(unittest.TestCase):
         [aws] = [l for l in lines if l.startswith("- [REDACTED:aws-access-key#1]")]
         self.assertIn(f"sessions: {self.sid[:8]} (/home/dev/proj), ", aws)
         self.assertIn("(/home/dev/second)", aws)  # the same value in two sessions: one secret
-        self.assertIn("demoted: an AWS access key ID with no secret key beside it", aws)  # harmless wins
+        self.assertIn("demoted: the user pasted it into their own prompt", aws)
         aws_block = section.split(aws)[1].split("\n- ")[0]
         self.assertEqual(aws_block.count("\n    - "), 3, aws_block)  # every occurrence listed
         for where in ("user prompt -> LOCAL", "agent text -> LOCAL",
@@ -1831,8 +1831,7 @@ class SinkTest(unittest.TestCase):
                 (self.repo / "src").mkdir()
                 report = self.demoted([tool("w", "Write", {"file_path": path, "content": f"const t = '{s}'"}),
                                        call("c", "git add -A && git commit -m tests", m=9)],
-                                      "an AWS access key ID with no secret key beside it" if v.startswith("AK")
-                                      else "placeholder" if audit.fake_value(v) else "test fixture (seen with ")
+                                      "placeholder" if audit.fake_value(v) else "test fixture (seen with ")
                 self.assertIn(": OUTWARD via git commit", report)
 
     def test_real_looking_fixture_written_and_committed_alerts(self):
@@ -1927,12 +1926,15 @@ class SinkTest(unittest.TestCase):
                 result("d", f"  const u = 'X-Amz-Credential={kid}%2F';", m=9)]
 
     def test_fake_key_id_in_a_scratch_script_and_a_test_file_stays_quiet(self):
-        """The case that alerted: a lone key ID that is also seen under tests/ stays a lone
-        key ID, and URL strings with no call aren't network code."""
-        kid = self.secret("AS" + "IAEXAMPLEEXAMPLE12")
-        report = self.demoted(self.presigned_fuzz(kid), "an AWS access key ID with no secret key beside it")
-        self.assertNotIn("OUTWARD", report.split("\n## Secrets: ")[1].split("\n## ")[0])
-        self.assertNotIn("network code", report)
+        """A lone key ID that maybe went out in a script and is also seen under tests/ is
+        still a lone key ID."""
+        for kid, reason in (("AS" + "IAEXAMPLEEXAMPLE12", "placeholder: fake-looking value"),
+                            ("AS" + "IA" + rnd(16, string.ascii_uppercase + string.digits),
+                             "an AWS access key ID with no secret key beside it")):
+            with self.subTest(reason=reason):
+                self.setUp()
+                report = self.demoted(self.presigned_fuzz(self.secret(kid)), reason)
+                self.assertIn("OUTWARD-UNSURE via network code written out", report)
 
     def test_a_harmless_demotion_wins_over_a_test_fixture(self):
         def occ(where, paths, cls=audit.UNSURE, **kw):
@@ -1945,6 +1947,9 @@ class SinkTest(unittest.TestCase):
         self.assertEqual(audit.demotion("stripe-test-key", "sk" + "_test_" + rnd(24), None, [fixture])[0],
                          "test-key")
         self.assertEqual(audit.demotion("github-token", gh_token(), None, [fixture])[0], "test-fixture")
+        pasted = dict(fixture, user_pasted=True)
+        self.assertEqual(audit.demotion("aws-access-key", kid, None, [pasted])[0], "user-pasted")
+        self.assertEqual(audit.demotion("github-token", "gh" + "p_" + "a" * 36, None, [pasted])[0], "placeholder")
         with_secret = dict(fixture, companions=["config-secret"])
         self.assertEqual(audit.demotion("aws-access-key", kid, None, [with_secret])[0], "test-fixture")
 
@@ -2549,8 +2554,10 @@ class SinkClassifierTest(unittest.TestCase):
                 self.assertEqual(got[0], want, got)
 
     def test_a_url_only_in_a_string_is_not_network_code(self):
-        for code in ("const u = `https://b.s3.amazonaws.com/x?k=${k}`;\nconsole.log(redact(u));",
-                     "u = 'https://example.com/a'\nprint(len(u))",
+        for code in ("const u = `https://b.s3.amazonaws.com/x?k=${k}`;\nconsole.log(u.length);",
+                     "import { randomBytes } from 'node:crypto';\nconst u = `https://x/?s=${randomBytes(8)"
+                     ".toString('hex')}`;\nfunction check(v) { return v.includes('X-Amz'); }\nconsole.log(check(u));",
+                     "import re\nu = 'https://example.com/a'\nprint(len(u), re.sub('a', 'b', u))",
                      'let u = "https://x.example/y" // a URL in a test string'):
             self.assertFalse(audit.net_code(code), code)
         for code in ("await fetch('https://x.example', {body: k});", "axios.post('https://x', k)",
@@ -2560,15 +2567,29 @@ class SinkClassifierTest(unittest.TestCase):
                      "curl -d k https://x", "u = 'https://x'\nwget -q $u", "u = 'https://x'\nsubprocess.run(x)",
                      "x = 1; go https://x", "URL='https://x'\nmytool \"$URL\"", "#!/bin/sh\nmytool 'https://x'",
                      "$d = file_get_contents('https://x');", "resp, _ := http.Get(\"https://x\")",
-                     "client.get('https://x', params=k)", "URI.open('https://x')", "new WebSocket('wss://x', 'https://y')"):
+                     "client.get('https://x', params=k)", "URI.open('https://x')", "new WebSocket('wss://x', 'https://y')",
+                     "createClient('https://a.supabase.co', k).from('t').insert(r)", "$c->post('https://x', k);",
+                     "Req.post!('https://x', k)", "Req.post 'https://x', k", "irm 'https://x' -Body $k",
+                     'mytool --url "https://x" --token k', "import x from 'https://deno.land/x/mod.ts'",
+                     "const u = 'https://x'; useFetch(u)", "obj['post']('https://x')", "const u = 'https://x'; got`${u}`",
+                     'val t = URL("https://x").readText()', 'httr::POST("https://x", body = k)',
+                     "o.rest.gists.create({description: 'https://x'})", "s3.put_object(Body=k, Key='https://x')",
+                     "import { r } from '../src/redact.ts';\nconst u = 'https://x';\nr(u);",
+                     "import mylib\nu = 'https://x'\nprint(u)", "puts 'https://x'"):
             self.assertTrue(audit.net_code(code), code)
         saved = (audit.NET_CODE_FILED, audit.NET_CODE_OUT)
         got = self.bash("cat > /tmp/x.ts <<'EOF'\nconst u = `https://b.s3.amazonaws.com/x?c={ph}`;\n"
                         "console.log(u.length);\nEOF\nnpx tsx /tmp/x.ts")
         self.assertNotIn(got[1], saved, got)
-        for body in ("await fetch(`https://x/?c={ph}`);", "curl -d {ph} https://x"):
+        for body in ("await fetch(`https://x/?c={ph}`);", "curl -d {ph} https://x",
+                     "#!/bin/sh\nmytool --url 'https://x' --token {ph}",
+                     "const sb = createClient('https://a.supabase.co', '{ph}');"):
             got = self.bash(f"cat > /tmp/x.ts <<'EOF'\n{body}\nEOF\nnpx tsx /tmp/x.ts")
             self.assertEqual(got, (audit.UNSURE, audit.NET_CODE_OUT), body)
+        for cmd in ("node -e \"createClient('https://a.supabase.co', '{ph}')\"",
+                    "php -r \"\\$c->post('https://x', '{ph}');\"", "ruby -e \"Req.post!('https://x', '{ph}')\""):
+            got = self.bash(cmd)
+            self.assertEqual(got[0], audit.UNSURE, (cmd, got))
 
     def test_network_code_saved_to_a_file_has_its_own_sink(self):
         """Issue #60: only a file the command doesn't touch again gets the quieter sink."""
@@ -3500,6 +3521,15 @@ class DigestTest(unittest.TestCase):
         self.assertEqual(len(red), 1, self.fx.alert_lines())
         self.assertIn("\n• Maybe sent (value looks fake) from proj", red[0])
         self.assertIn("ALERT sent: 1 digest item(s) whose record was lost", self.log())
+
+    def test_a_fake_looking_maybe_alerts_when_the_record_step_raises(self):
+        self.maybe_sent("gh" + "p_" + "test" + rnd(32))
+        time.sleep(1.1)
+        self.fx.run("--digest-hour", self.hour, digest=True, STUB_MODE="clean",
+                    prelude="m.DigestStore.append = lambda self, r: (_ for _ in ()).throw(OSError(5, 'io'))")
+        red = [a[0] for a in self.fx.alert_lines() if "Maybe sent (value looks fake) from proj" in a[0]]
+        self.assertEqual(len(red), 1, self.fx.alert_lines())
+        self.assertIn("DIGEST-RECORD-FAILED OSError; this run is missing from the digest", self.log())
 
     def test_failed_immediate_alert_lands_in_the_digest(self):
         s = gh_token()
