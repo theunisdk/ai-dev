@@ -445,9 +445,20 @@ _LOCAL_CALLS = frozenset("""
     toContain toMatch toThrow describe it""".split())
 _LOCAL_IMPORTS = frozenset("crypto fs fs/promises path util assert assert/strict buffer os url querystring "
                            "string_decoder".split())
-_CALLED = re.compile(r"([A-Za-z_$][\w$]*)[!?]?\s*\(")
-_DEFINED = re.compile(r"\b(?:function\*?|def)\s+([A-Za-z_$][\w$]*)"
-                      r"|\b([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^()]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>|function\b|lambda\b)")
+_KEYWORDS = frozenset("""
+    const let var function return if else for while do switch case break continue default new typeof
+    instanceof in of await async yield throw try catch finally class extends super this null undefined
+    true false void delete import export from as def elif not and or is None True False with except
+    raise pass lambda global nonlocal del self console""".split())
+_IDENT = r"[A-Za-z_$][\w$]*"
+_BARE_NAME = re.compile(r"(?<![\w$.])(" + _IDENT + ")")
+# a method called with (…), a type argument, ?.(…), or no parentheses (Ruby, PowerShell)
+_METHOD_CALL = re.compile(r"(?:\.|->|::)\s*(" + _IDENT + r")[!?]?(?=\s*(?:<[^<>()\n]*>\s*)?(?:\?\.\s*)?\(|[ \t]+['\"`:\w-])")
+_DECLARED = re.compile(r"\b(?:const|let|var|function\*?|def|class|as|for)\s+(" + _IDENT + ")"
+                       r"|(?<![\w$.])(" + _IDENT + r")\s*(?:=(?![=>])|=>)")
+_PARAMS = re.compile(r"(?m)(?:\bfunction\*?\s*[\w$]*|\bdef\s+\w+)\s*\(([^()]*)\)|\(([^()]*)\)\s*=>"
+                     r"|\bimport\s*\{([^}]*)\}|\b(?:const|let|var)\s*[{\[]([^}\]]*)[}\]]"
+                     r"|^[ \t]*(?:from[ \t]+[\w.]+[ \t]+)?import[ \t]+([\w., \t]+)$")
 # a call on a computed value (obj['post'](…), (0, f)(…)) or a tagged template (got`…`)
 _OPAQUE_CALL = re.compile(r"[\])]\s*\(|[A-Za-z_$][\w$]*`")
 _JS_IMPORT = re.compile(r"\b(?:from|import)\s*['\"]([^'\"]*)['\"]")
@@ -479,18 +490,68 @@ def _in_string(text, pos):
     return quote is not None
 
 
+def _code_only(text):
+    """text with string literal contents and comments blanked; the code in ${…}, #{…} and
+    an f-string's {…} is kept. A '…' or "…" string ends at its line's end."""
+    out, stack, quote, fstr, depth, i = [], [], None, False, 0, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            if c == "\\":
+                out.append("  ")
+                i += 2
+                continue
+            if text.startswith(("${", "#{"), i) or fstr and c == "{":
+                stack.append((quote, fstr, depth))
+                quote, depth = None, 0
+                i += 1 if c == "{" else 2
+                out.append(" ")
+                continue
+            if c == quote or c == "\n" and quote != "`":
+                quote = None
+            out.append(c if c == "\n" else " ")
+            i += 1
+            continue
+        if c in "'\"`":
+            quote, fstr = c, i > 0 and text[i - 1] in "fF"
+        elif text.startswith("//", i) or c == "#" and (i == 0 or text[i - 1] in " \t\n"):
+            j = text.find("\n", i)
+            i = len(text) if j < 0 else j
+            continue
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            if stack and depth == 0:
+                quote, fstr, depth = stack.pop()
+                out.append(" ")
+                i += 1
+                continue
+            depth -= 1
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _plainly_local(text):
-    """Whether code only calls _LOCAL_CALLS or functions it defines, imports only local
-    modules, and has no line that reads as a shell command. Anything unknown is not."""
-    if _SHELL_TEXT.search(text) or _SHELL_LINE.search(text) or _OPAQUE_CALL.search(text):
+    """Whether code uses only names it declares, keywords and _LOCAL_CALLS, calls only
+    _LOCAL_CALLS methods, imports only local modules, and has no line that reads as a shell
+    command. Anything unknown is not."""
+    code = _code_only(text)
+    if _SHELL_TEXT.search(text) or _SHELL_LINE.search(code) or _OPAQUE_CALL.search(code):
         return False
-    defined = {a or b for a, b in _DEFINED.findall(text)}
-    if any(n not in _LOCAL_CALLS and n not in defined for n in _CALLED.findall(text)):
+    known = set(_KEYWORDS | _LOCAL_CALLS)
+    known.update(n for groups in _DECLARED.findall(code) for n in groups if n)
+    for groups in _PARAMS.findall(code):
+        for g in groups:
+            known.update(re.findall(r"(?:^|[,{(\s])\s*\.{0,3}(" + _IDENT + ")", g))
+    if any(n not in known for n in _BARE_NAME.findall(code)):
+        return False
+    if any(n not in _LOCAL_CALLS for n in _METHOD_CALL.findall(code)):
         return False
     if any(re.sub(r"^node:", "", m) not in _LOCAL_IMPORTS for m in _JS_IMPORT.findall(text)):
         return False
-    mods = [m for a, b in _PY_IMPORT.findall(text) for m in ([a] if a else re.split(r"[\s,]+", b.strip()))]
-    return all(m.split(".")[0] in _PY_LOCAL_MODULES for m in mods if m)
+    mods = [m for a, b in _PY_IMPORT.findall(code) for m in ([a] if a else re.split(r"[\s,]+", b.strip()))]
+    return all(m.split(".")[0] in _PY_LOCAL_MODULES for m in mods if m and m != "as")
 
 
 def net_code(text):
@@ -860,7 +921,7 @@ def python_net(code):
 def runs_net_code(prog, words, i, full, quoted=frozenset()):
     """Whether the code in a simple command can reach the network. Python run from -c or
     a quoted heredoc (the shell expands nothing in it) is judged by python_net; anything
-    else by net_code on the whole command."""
+    else by _CODE_NET_CALL on the whole command, a URL in its words, and net_code on each heredoc."""
     if prog in ("python", "python3"):
         if any(w.startswith("PYTHON") for w in words[:i]):
             return True  # PYTHONPATH, PYTHONSTARTUP, ... can load any code
@@ -874,7 +935,10 @@ def runs_net_code(prog, words, i, full, quoted=frozenset()):
                 code = full[docs[0]]
         if code is not None:
             return python_net(code)
-    return net_code("\n".join(full))
+    docs = {k for k, w in enumerate(words) if w.startswith("__HEREDOC_")}
+    if _CODE_NET_CALL.search("\n".join(full)) or _URL.search("\n".join(f for k, f in enumerate(full) if k not in docs)):
+        return True
+    return any(net_code(full[k]) for k in docs)
 
 
 def quoted_heredocs(text):
@@ -3975,7 +4039,7 @@ def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report
                 lines.append(f"DIGEST-RECORD-FAILED could not write alert.key ({type(ex).__name__}); "
                              "distinct secret counts may be high")
                 record["ids_off"] = True
-        recorded = False
+        recorded = handled = False
         try:
             guard("the digest record", json.dumps(record, sort_keys=True, ensure_ascii=False))
             with digest_lock(sd):  # an overlapping run neither sends it twice nor loses a record
@@ -3984,16 +4048,20 @@ def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report
                 if err:
                     lines.append(f"DIGEST-RECORD-FAILED {err}; this run is missing from the digest")
                     if digest_items:
+                        handled = True
                         lines += alert_lost_digest_items(args, host, red, digest_items, report)
                 if args.digest_hour is not None:
                     lines += send_digest(args, host, sd, now, args.digest_hour, red,
                                          f"this run's record was lost: {err}" if err else None)
         except Exception as ex:
-            if digest_items and not recorded:
+            if digest_items and not recorded and not handled:
                 lines.append(f"DIGEST-RECORD-FAILED {type(ex).__name__}; this run is missing from the digest")
                 lines += alert_lost_digest_items(args, host, red, digest_items, report)
-            with (sd / "audit.log").open("a") as fh:
-                fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
+            try:
+                with (sd / "audit.log").open("a") as fh:
+                    fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
+            except OSError:
+                pass
             raise
     if lines:
         with (sd / "audit.log").open("a") as fh:

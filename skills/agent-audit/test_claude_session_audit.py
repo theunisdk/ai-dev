@@ -2554,7 +2554,7 @@ class SinkClassifierTest(unittest.TestCase):
                 self.assertEqual(got[0], want, got)
 
     def test_a_url_only_in_a_string_is_not_network_code(self):
-        for code in ("const u = `https://b.s3.amazonaws.com/x?k=${k}`;\nconsole.log(u.length);",
+        for code in ("const k = 'x';\nconst u = `https://b.s3.amazonaws.com/x?k=${k}`;\nconsole.log(u.length);",
                      "import { randomBytes } from 'node:crypto';\nconst u = `https://x/?s=${randomBytes(8)"
                      ".toString('hex')}`;\nfunction check(v) { return v.includes('X-Amz'); }\nconsole.log(check(u));",
                      "import re\nu = 'https://example.com/a'\nprint(len(u), re.sub('a', 'b', u))",
@@ -2575,7 +2575,15 @@ class SinkClassifierTest(unittest.TestCase):
                      'val t = URL("https://x").readText()', 'httr::POST("https://x", body = k)',
                      "o.rest.gists.create({description: 'https://x'})", "s3.put_object(Body=k, Key='https://x')",
                      "import { r } from '../src/redact.ts';\nconst u = 'https://x';\nr(u);",
-                     "import mylib\nu = 'https://x'\nprint(u)", "puts 'https://x'"):
+                     "import mylib\nu = 'https://x'\nprint(u)", "puts 'https://x'",
+                     "$r = irm 'https://x' -Method Post -Body $k", "'k' | iwr 'https://x' -Method Post",
+                     "res = HTTParty.post 'https://x', body: k", "x = URI.open 'https://x'",
+                     "X=1; mytool --url 'https://x'", "export K=1; mytool --url 'https://x'",
+                     "await ky.post<R>('https://x', {json: k})", "fetch?.('https://x', {body: k})",
+                     "const log = fetch; log('https://x', {body: k})", "const {fetch: log} = globalThis; log('https://x')",
+                     "supabase.from('t').update({k}).match({u: 'https://x'})", "function get() {}\n$.get('https://x')",
+                     "const u = 'https://x'; console.log(`${post(u)}`)", "u = 'https://x'\nprint(f\"{session.post(u)}\")",
+                     "x = \"#{Net.get('https://x')}\"", "$c = 1; $c->post('https://x')"):
             self.assertTrue(audit.net_code(code), code)
         saved = (audit.NET_CODE_FILED, audit.NET_CODE_OUT)
         got = self.bash("cat > /tmp/x.ts <<'EOF'\nconst u = `https://b.s3.amazonaws.com/x?c={ph}`;\n"
