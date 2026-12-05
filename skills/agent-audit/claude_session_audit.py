@@ -418,149 +418,12 @@ OPENSSL_LOCAL = {"rand", "dgst", "enc", "base64", "genrsa", "genpkey", "rsa", "p
                  "passwd", "kdf", "mac", "prime", "version", "list", "verify", "pkcs8", "pkcs12",
                  "ec", "ecparam", "dhparam", "sha1", "sha256", "sha512", "md5"}
 GIT_OUTWARD = {"push", "pull", "fetch", "clone", "ls-remote", "submodule"}
-_NET_CALL = (
+_NET_CODE = re.compile(
     r"requests\.|urllib|http\.client|httpx|aiohttp|axios|\bfetch\s*\(|XMLHttpRequest|"
-    r"Net::HTTP|Invoke-WebRequest|Invoke-RestMethod|smtplib|\bsocket\b|"
+    r"Net::HTTP|Invoke-WebRequest|Invoke-RestMethod|smtplib|\bsocket\b|https?://|"
     r"subprocess|os\.system|os\.popen|Popen|child_process|\bexec(?:Sync)?\s*\(|\bspawn|"
     r"\bsystem\s*\(|/dev/(?:tcp|udp)/|\bgh\s|\bgit\s+(?:push|commit)|"
     r"(?<![\w./-])(?:curl|wget|nc|ssh|scp|rsync|tg-notify|sendme|sendmail)(?![\w.-])")
-_NET_CODE = re.compile(_NET_CALL + r"|https?://")
-# A URL only inside string literals is data (net_code) when the code is plainly local: it
-# calls only these or functions it defines, and imports only modules that stay local.
-_CODE_NET_CALL = re.compile(_NET_CALL + r"|\bhttps?\.(?:request|get)\b|['\"](?:node:)?https?['\"]")
-_LOCAL_CALLS = frozenset("""
-    if for while switch catch function return typeof await yield elif with not and or in print len str
-    int float bool list dict set tuple range enumerate zip sorted reversed min max sum any all isinstance
-    repr format join split rsplit strip lstrip rstrip replace replaceAll startswith endswith startsWith
-    endsWith lower upper toLowerCase toUpperCase encode decode hex hexdigest digest update sha256
-    createHash urandom token_hex token_urlsafe b64encode b64decode randomBytes randomUUID randint choice
-    log error warn info stringify parse dumps loads String Number Boolean Array Object Math Date RegExp
-    Error Set Map Symbol BigInt parseInt parseFloat isNaN isFinite encodeURIComponent decodeURIComponent
-    encodeURI decodeURI atob btoa toString slice substring substr trim trimStart trimEnd includes indexOf
-    lastIndexOf match matchAll search fullmatch findall finditer sub compile escape map filter forEach
-    reduce some every find findIndex flat flatMap push pop shift unshift concat sort reverse keys values
-    entries items append extend count padStart padEnd repeat charAt charCodeAt codePointAt fromCharCode
-    at assign freeze isArray from of floor ceil round random abs pow trunc now toFixed toISOString
-    getTime assert ok equal strictEqual deepEqual deepStrictEqual notEqual throws expect toBe toEqual
-    toContain toMatch toThrow describe it""".split())
-_LOCAL_IMPORTS = frozenset("crypto fs fs/promises path util assert assert/strict buffer os url querystring "
-                           "string_decoder".split())
-_KEYWORDS = frozenset("""
-    const let var function return if else for while do switch case break continue default new typeof
-    instanceof in of await async yield throw try catch finally class extends super this null undefined
-    true false void delete import export from as def elif not and or is None True False with except
-    raise pass lambda global nonlocal del self console""".split())
-_IDENT = r"[A-Za-z_$][\w$]*"
-_BARE_NAME = re.compile(r"(?<![\w$.])(" + _IDENT + ")")
-# a method called with (…), a type argument, ?.(…), or no parentheses (Ruby, PowerShell)
-_METHOD_CALL = re.compile(r"(?:\.|->|::)\s*(" + _IDENT + r")[!?]?(?=\s*(?:<[^<>()\n]*>\s*)?(?:\?\.\s*)?\(|[ \t]+['\"`:\w-])")
-_DECLARED = re.compile(r"\b(?:const|let|var|function\*?|def|class|as|for)\s+(" + _IDENT + ")"
-                       r"|(?<![\w$.])(" + _IDENT + r")\s*(?:=(?![=>])|=>)")
-_PARAMS = re.compile(r"(?m)(?:\bfunction\*?\s*[\w$]*|\bdef\s+\w+)\s*\(([^()]*)\)|\(([^()]*)\)\s*=>"
-                     r"|\bimport\s*\{([^}]*)\}|\b(?:const|let|var)\s*[{\[]([^}\]]*)[}\]]"
-                     r"|^[ \t]*(?:from[ \t]+[\w.]+[ \t]+)?import[ \t]+([\w., \t]+)$")
-# a call on a computed value (obj['post'](…), (0, f)(…)) or a tagged template (got`…`)
-_OPAQUE_CALL = re.compile(r"[\])]\s*\(|[A-Za-z_$][\w$]*`")
-_JS_IMPORT = re.compile(r"\b(?:from|import)\s*['\"]([^'\"]*)['\"]")
-_PY_IMPORT = re.compile(r"(?m)^[ \t]*(?:from[ \t]+([\w.]+)[ \t]+import\b|import[ \t]+([\w., \t]+))")
-_URL = re.compile(r"https?://")
-# Shell hands its strings to whatever command runs next, so a URL in one is never just data.
-_SHELL_TEXT = re.compile(r"(?m)^#!.*\b(?:ba|z|da|k)?sh\b|^[ \t]*(?:export[ \t]+|local[ \t]+|readonly[ \t]+)?"
-                         r"[A-Za-z_]\w*=[\"']?https?://")
-# a line that reads as a command and its arguments (mytool --url "…", irm '…')
-_SHELL_LINE = re.compile(r"(?m)^[ \t]*(?!(?:const|let|var|return|await|yield|import|export|from|new|typeof|"
-                         r"throw|case|else|do|del|assert|raise|pass|global|nonlocal|async|def|class|function|"
-                         r"elif|if|for|while|with|try|except|finally|lambda|not)\b)"
-                         r"[A-Za-z_][\w.-]*[ \t]+(?:-{1,2}\w|['\"`$/~]|[A-Za-z_])")
-
-
-def _in_string(text, pos):
-    """Whether pos is inside a '…', "…" or `…` literal opened on its own line."""
-    quote, i = None, text.rfind("\n", 0, pos) + 1
-    while i < pos:
-        c = text[i]
-        if c == "\\":
-            i += 2
-            continue
-        if quote is None and c in "'\"`":
-            quote = c
-        elif c == quote:
-            quote = None
-        i += 1
-    return quote is not None
-
-
-def _code_only(text):
-    """text with string literal contents and comments blanked; the code in ${…}, #{…} and
-    an f-string's {…} is kept. A '…' or "…" string ends at its line's end."""
-    out, stack, quote, fstr, depth, i = [], [], None, False, 0, 0
-    while i < len(text):
-        c = text[i]
-        if quote:
-            if c == "\\":
-                out.append("  ")
-                i += 2
-                continue
-            if text.startswith(("${", "#{"), i) or fstr and c == "{":
-                stack.append((quote, fstr, depth))
-                quote, depth = None, 0
-                i += 1 if c == "{" else 2
-                out.append(" ")
-                continue
-            if c == quote or c == "\n" and quote != "`":
-                quote = None
-            out.append(c if c == "\n" else " ")
-            i += 1
-            continue
-        if c in "'\"`":
-            quote, fstr = c, i > 0 and text[i - 1] in "fF"
-        elif text.startswith("//", i) or c == "#" and (i == 0 or text[i - 1] in " \t\n"):
-            j = text.find("\n", i)
-            i = len(text) if j < 0 else j
-            continue
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            if stack and depth == 0:
-                quote, fstr, depth = stack.pop()
-                out.append(" ")
-                i += 1
-                continue
-            depth -= 1
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _plainly_local(text):
-    """Whether code uses only names it declares, keywords and _LOCAL_CALLS, calls only
-    _LOCAL_CALLS methods, imports only local modules, and has no line that reads as a shell
-    command. Anything unknown is not."""
-    code = _code_only(text)
-    if _SHELL_TEXT.search(text) or _SHELL_LINE.search(code) or _OPAQUE_CALL.search(code):
-        return False
-    known = set(_KEYWORDS | _LOCAL_CALLS)
-    known.update(n for groups in _DECLARED.findall(code) for n in groups if n)
-    for groups in _PARAMS.findall(code):
-        for g in groups:
-            known.update(re.findall(r"(?:^|[,{(\s])\s*\.{0,3}(" + _IDENT + ")", g))
-    if any(n not in known for n in _BARE_NAME.findall(code)):
-        return False
-    if any(n not in _LOCAL_CALLS for n in _METHOD_CALL.findall(code)):
-        return False
-    if any(re.sub(r"^node:", "", m) not in _LOCAL_IMPORTS for m in _JS_IMPORT.findall(text)):
-        return False
-    mods = [m for a, b in _PY_IMPORT.findall(code) for m in ([a] if a else re.split(r"[\s,]+", b.strip()))]
-    return all(m.split(".")[0] in _PY_LOCAL_MODULES for m in mods if m and m != "as")
-
-
-def net_code(text):
-    """Whether code text can reach the network: a known network call, or a URL, unless
-    every URL is inside a string literal and the code is plainly local."""
-    if _CODE_NET_CALL.search(text):
-        return True
-    urls = [m.start() for m in _URL.finditer(text)]
-    return bool(urls) and not (all(_in_string(text, p) for p in urls) and _plainly_local(text))
 # An outward command after the secret appears, for the case the parse loses the data flow
 # (a variable, a $(…), a group or loop, a temp file).
 _LATER_OUTWARD = re.compile(
@@ -890,7 +753,7 @@ def python_net(code):
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return net_code(code)
+        return _NET_CODE.search(code) is not None
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods = [a.name for a in node.names]
@@ -921,7 +784,7 @@ def python_net(code):
 def runs_net_code(prog, words, i, full, quoted=frozenset()):
     """Whether the code in a simple command can reach the network. Python run from -c or
     a quoted heredoc (the shell expands nothing in it) is judged by python_net; anything
-    else by _CODE_NET_CALL on the whole command, a URL in its words, and net_code on each heredoc."""
+    else by _NET_CODE on the whole command."""
     if prog in ("python", "python3"):
         if any(w.startswith("PYTHON") for w in words[:i]):
             return True  # PYTHONPATH, PYTHONSTARTUP, ... can load any code
@@ -935,10 +798,7 @@ def runs_net_code(prog, words, i, full, quoted=frozenset()):
                 code = full[docs[0]]
         if code is not None:
             return python_net(code)
-    docs = {k for k, w in enumerate(words) if w.startswith("__HEREDOC_")}
-    if _CODE_NET_CALL.search("\n".join(full)) or _URL.search("\n".join(f for k, f in enumerate(full) if k not in docs)):
-        return True
-    return any(net_code(full[k]) for k in docs)
+    return _NET_CODE.search(" ".join(full)) is not None
 
 
 def quoted_heredocs(text):
