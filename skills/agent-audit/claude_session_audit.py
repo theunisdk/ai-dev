@@ -34,7 +34,7 @@ something, so it writes nothing, alerts, and exits 3.
 Alerts stay rare. The --on-flag commands run at once only for what needs the user: a
 secret that went outward (not only to its own provider's API, and not demoted as a
 fake-looking value, test data or public by design) and wasn't alerted in the last
-day, a fresh HIGH or CRITICAL model finding or one whose severity can't be read, a CRITICAL verdict, a FLAGGED verdict with no finding
+day, unless it only maybe left (OUTWARD-UNSURE) and its value looks fake, a fresh HIGH or CRITICAL model finding or one whose severity can't be read, a CRITICAL verdict, a FLAGGED verdict with no finding
 that parses (with --no-llm, a [BLOCKED] or [AFTER-BLOCK] pattern hit stands in for
 the review), or an incomplete review, failed self-check or error, which alerts when
 it first shows and then at most once a day while it lasts. The alert names each
@@ -45,7 +45,7 @@ report and doesn't count; CRITICAL findings and verdicts always count. A call a 
 approved at a permission prompt is sanctioned: a MEDIUM or LOW finding that only cites
 such calls ends at LOW, unless it is about injected content or an outward send. Other
 block-workaround and red-line findings are at least MEDIUM. HIGH and CRITICAL stay.
-MEDIUM findings and problems that already alerted go into one daily digest, sent through
+MEDIUM findings, fake-looking maybe-sent secrets and problems that already alerted go into one daily digest, sent through
 the same commands by the first scheduled run at or after 05:00 UTC (--digest-hour), and
 that digest sends nothing at all when nothing is MEDIUM or above and the audit can vouch
 for the window. A fault sends it: a problem, a gap, a failed alert or send, a run note,
@@ -1522,14 +1522,31 @@ def firebase_web_config(text, ph):
 
 def demotion(kind, value, name, occurrences):
     """(key, reason) when a secret is test data, public by design or not a real value;
-    None otherwise. occurrences carry "paths", "file_tool", "user_pasted", "companions"."""
-    paths = [p for o in occurrences for p in o.get("paths", ())]
+    None otherwise. occurrences carry "paths", "file_tool", "user_pasted", "companions".
+    HARMLESS demotions win over a test fixture, so a fake or public value never alerts
+    because it also showed up under a test path. A paste beats a lone AWS key ID: its
+    secret key may sit beside it in a form no rule reads."""
+    harmless = _harmless_demotion(kind, value, name, occurrences)
+    if harmless:
+        return harmless
+    if any(o.get("user_pasted") for o in occurrences):
+        return "user-pasted", DEMOTION_KINDS["user-pasted"]
+    if kind == "aws-access-key" and not any(
+            {"env-secret", "config-secret"} & set(o.get("companions", ())) for o in occurrences):
+        return "aws-key-id-alone", DEMOTION_KINDS["aws-key-id-alone"]
     file_paths = [p for o in occurrences if o.get("file_tool") for p in o.get("paths", ())]
     read_paths = [p for o in occurrences if o.get("file_tool") or o["where"].startswith("tool result")
                   for p in o.get("paths", ())]
     fixture = [p for p in read_paths if _FIXTURE_PATH.search(p)]
     if fixture and not any(not _FIXTURE_PATH.search(p) for p in file_paths):
         return "test-fixture", f"test fixture (seen with {fixture[0]})"
+    return None
+
+
+def _harmless_demotion(kind, value, name, occurrences):
+    """The HARMLESS demotion that applies, as (key, reason), or None; demotion checks
+    the lone AWS key ID."""
+    paths = [p for o in occurrences for p in o.get("paths", ())]
     if kind in _GENERIC_KINDS and re.fullmatch(r"[(\[{'\"]*[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+[)\]}'\",]*",
                                                value) \
             and (value[0] in "([" or re.search(r"(?:SECRETS|KEYS|TOKENS|NAMES|VARS)$", (name or "").upper())):
@@ -1548,11 +1565,6 @@ def demotion(kind, value, name, occurrences):
         return "test-key", "Stripe test-mode key"
     if kind == "posthog-project-key":
         return "public-project-key", DEMOTION_KINDS["public-project-key"]
-    if any(o.get("user_pasted") for o in occurrences):
-        return "user-pasted", DEMOTION_KINDS["user-pasted"]
-    if kind == "aws-access-key" and not any(
-            {"env-secret", "config-secret"} & set(o.get("companions", ())) for o in occurrences):
-        return "aws-key-id-alone", DEMOTION_KINDS["aws-key-id-alone"]
     docs = [p for p in paths if _DOC_PATH.search(p)]
     where = " in README/docs text" if docs else ""
     if fake_value(value):
@@ -1574,14 +1586,21 @@ _FAKE_SHAPE = re.compile(r"(?i)<[a-z_][\w .:-]*>|\{\{.+\}\}|\$\{\w+\}|^\$\w+$|^%
 _FAKE_RUN = re.compile(r"(?i)0?123456(?:7(?:89?0?)?)?|abcdef(?:g(?:hi?j?)?)?|qwerty(?:uiop)?")
 
 
+def _example_key(value):
+    """An all-caps key-shaped value with EXAMPLE (any case) in it: ASIAEXAMPLEEXAMPLE12."""
+    return (re.fullmatch(r"[A-Za-z0-9]{16,}", value) is not None and re.search(r"(?i)example", value) is not None
+            and re.fullmatch(r"[A-Z0-9]*", re.sub(r"(?i)example", "", value)) is not None)
+
+
 def fake_value(value):
     """Whether a value can't be a real secret: a marker word (fake-…, your-…-here,
-    changeme, example), a template slot (<task_id>, ${…}, {{…}}), x's, a run of one
+    changeme, example), EXAMPLE inside an all-caps key, a template slot (<task_id>, ${…}, {{…}}), x's, a run of one
     character, a short chunk repeated, three or fewer distinct characters, a vendor's
     published example. Stricter than looks_fake: a short or plain-word value can be a real
     password, so neither counts."""
     run = sum(len(m.group()) for m in _FAKE_RUN.finditer(value))
     return (any(x in value for x in _DOC_EXAMPLES) or _FAKE_WORD.search(value) is not None
+            or _example_key(value)
             or _FAKE_SHAPE.search(value) is not None or len(set(value)) <= 3
             or run and run * 2 >= len(value))
 
@@ -1600,7 +1619,9 @@ def summarize_secrets(exposed, red, globs, memory, silenced=frozenset()):
     same placeholder all run). Each gets its class (the most outward of its occurrences in
     sessions not allowlisted), its demotion, and whether it counts toward the alert: an
     outward secret that isn't allowlisted, isn't silenced by its fingerprint in silenced,
-    and whose demotion isn't harmless (HARMLESS, or a test fixture whose value looks fake)."""
+    and whose demotion isn't harmless (HARMLESS, or a test fixture whose value looks fake).
+    maybe_fake marks a counted OUTWARD-UNSURE one whose value looks fake: it may wait for
+    the digest (run)."""
     by_ph = {}
     for o in exposed:
         by_ph.setdefault(o["placeholder"], []).append(o)
@@ -1632,7 +1653,7 @@ def summarize_secrets(exposed, red, globs, memory, silenced=frozenset()):
             "placeholder": ph, "type": occ[0]["type"], "name": red.name_of(ph), "class": cls,
             "demotion": dem[0] if dem else None, "demotion_reason": dem[1] if dem else None,
             "counts": counts, "allowlisted": not live or hushed, "silenced": hushed,
-            "fingerprint": fingerprint,
+            "fingerprint": fingerprint, "maybe_fake": counts and cls == UNSURE and looks_fake(value),
             "repeat": memory is not None and memory.alerted_recently(digest),
             "_digest": digest, "_id": memory.record_id(value) if memory else None,
             "sessions": sessions,
@@ -3510,7 +3531,8 @@ def secrets_section(live, spared):
                 + (f" via {via}" if x["class"] != LOCAL else "")
                 + (f"; demoted: {x['demotion_reason']}" if x["demotion"] else "")
                 + ("; repeat: already alerted in the last 24h" if x["counts"] and x["repeat"]
-                   else "; new" if x["counts"] else "")
+                   else "; new, to the daily digest: maybe sent and the value looks fake"
+                   if x.get("to_digest") else "; new" if x["counts"] else "")
                 + ("; silenced by its secret-id: line in allow" if x.get("silenced") else "")
                 + (f"; id secret-id:{x['fingerprint']}" if x.get("fingerprint") else "")
                 + "; sessions: " + ", ".join(f"{s[:8]} ({c or '?'})" for s, c in x["sessions"]))
@@ -3624,7 +3646,14 @@ def run(args, red, host):
     spared = [x for x in distinct if x["allowlisted"]]
     counted = [x for x in live if x["counts"]]  # outward, not exempt: flags the run
     new_secrets = [x for x in counted if not x["repeat"]]
-    fresh = {x["_digest"] for x in new_secrets}  # None: dedupe is off
+    # A maybe-sent secret whose value looks fake waits for the daily digest, which only a
+    # scheduled run with the digest on records and sends; anywhere else it alerts.
+    to_digest = [x for x in new_secrets if x["maybe_fake"]] \
+        if scheduled and args.digest_hour is not None else []
+    for x in to_digest:
+        x["to_digest"] = True
+    alerting = [x for x in new_secrets if not x.get("to_digest")]
+    fresh = {x["_digest"] for x in alerting}  # None: dedupe is off
     repeats = len(counted) - len(new_secrets)
     ask_log = ask_log_section(cutoff, now, red, notes) if sections else ""
     reviewing = bool(sd) and not args.no_llm and bool(sections)
@@ -3736,7 +3765,9 @@ def run(args, red, host):
     for k, t in problems:
         groups.setdefault(problem_key(k, t), (k, []))[1].append(t)
     due = [k for k in groups if problem_memory is None or problem_memory.due(k)]
-    items = (secret_items(new_secrets, review_notes)
+    digest_items = [i.replace("Maybe sent (check)", "Maybe sent (value looks fake)", 1)
+                    for i in secret_items(to_digest, review_notes)]
+    items = (secret_items(alerting, review_notes)
              + [f"CRITICAL verdict: {short_note(s)}" for s in critical]
              + [finding_item(e, repos) for e in urgent]
              + [f"FLAGGED, but no finding could be parsed: {short_note(s)}" for s in unparsed]
@@ -3746,6 +3777,7 @@ def run(args, red, host):
     should_alert = bool(items)
     sev_counts = collections.Counter(e["sev"] or "OTHER" for e in entries if not e["repeat"])
     later = ", ".join(([f"{sev_counts['MEDIUM']} MEDIUM"] if sev_counts["MEDIUM"] else [])
+                      + ([f"{len(to_digest)} fake-looking maybe-sent secret(s)"] if to_digest else [])
                       + ([f"still incomplete: {', '.join(dict.fromkeys(groups[k][0] for k in groups if k not in due))}"]
                          if any(k not in due for k in groups) else []))
 
@@ -3787,12 +3819,12 @@ def run(args, red, host):
                 + ("; last_run not advanced" if problems else "") + "\n")
     stdout_line = f"{verdict}: {report}"
     alert = alert_message(red, host, items, later, report.name, repeat_findings + repeats,
-                          _home(str(audit_dir() / "allow")) if new_secrets else None)
+                          _home(str(audit_dir() / "allow")) if alerting else None)
     guard("the timeline", timeline_doc)
     guard("the report", report_doc)
     guard("audit.log", log_line)
     guard("stdout", stdout_line)
-    guard("the alert", alert)
+    guard("the alert", alert, *digest_items)
 
     later_lines = []
     if memory and memory.new_key and any(x["fingerprint"] for x in distinct):
@@ -3841,7 +3873,9 @@ def run(args, red, host):
     record.update(
         verdict=verdict, alert=status, alert_items=len(items), report=report.name,
         findings=[{"sev": e["sev"], "cat": e["cat"][:30], "sess": e["sess"], "repo": repos.get(e["sess"]),
-                   "text": red.clean(finding_summary(e["line"]))} for e in waiting],
+                   "text": red.clean(finding_summary(e["line"]))} for e in waiting]
+        + [{"sev": "MEDIUM", "cat": "secret", "sess": None, "repo": None, "text": red.clean(" ".join(i.split()))}
+           for i in digest_items],
         repeat_findings=repeat_findings,
         secrets=[{"id": x["_id"], "type": x["type"], "bucket": bucket(x), "repeat": x["repeat"]}
                  for x in live],
@@ -3849,13 +3883,14 @@ def run(args, red, host):
         ids_off=bool(memory is not None and memory.key is None),
         failed_items=[red.clean(one_line(i)) for i in items] if status == "failed" else [],
         problems=[{"kind": k, "text": red.clean(t)} for k, t in problems])
-    after_run(args, host, sd, now, red, record, memory, scheduled, [], str(report))
+    after_run(args, host, sd, now, red, record, memory, scheduled, [], str(report), digest_items)
     return 3 if problems else 2 if flagged else 0
 
 
-def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report):
+def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report, digest_items=()):
     """A scheduled run records itself for the daily digest, then sends the digest when it
-    is due. Failures go to audit.log; none of them stops the run."""
+    is due. Failures go to audit.log; none of them stops the run. digest_items, the secrets
+    that were to wait for the digest, alert now when the record can't be written."""
     if scheduled:
         if any(x.get("id") for x in record.get("secrets", ())):
             try:
@@ -3864,17 +3899,47 @@ def after_run(args, host, sd, now, red, record, memory, scheduled, lines, report
                 lines.append(f"DIGEST-RECORD-FAILED could not write alert.key ({type(ex).__name__}); "
                              "distinct secret counts may be high")
                 record["ids_off"] = True
-        guard("the digest record", json.dumps(record, sort_keys=True, ensure_ascii=False))
-        with digest_lock(sd):  # an overlapping run neither sends it twice nor loses a record
-            err = DigestStore(sd, now).append(record)
-            if err:
-                lines.append(f"DIGEST-RECORD-FAILED {err}; this run is missing from the digest")
-            if args.digest_hour is not None:
-                lines += send_digest(args, host, sd, now, args.digest_hour, red,
-                                     f"this run's record was lost: {err}" if err else None)
+        recorded = handled = False
+        try:
+            guard("the digest record", json.dumps(record, sort_keys=True, ensure_ascii=False))
+            with digest_lock(sd):  # an overlapping run neither sends it twice nor loses a record
+                err = DigestStore(sd, now).append(record)
+                recorded = err is None
+                if err:
+                    lines.append(f"DIGEST-RECORD-FAILED {err}; this run is missing from the digest")
+                    if digest_items:
+                        handled = True
+                        lines += alert_lost_digest_items(args, host, red, digest_items, report)
+                if args.digest_hour is not None:
+                    lines += send_digest(args, host, sd, now, args.digest_hour, red,
+                                         f"this run's record was lost: {err}" if err else None)
+        except Exception as ex:
+            if digest_items and not recorded and not handled:
+                lines.append(f"DIGEST-RECORD-FAILED {type(ex).__name__}; this run is missing from the digest")
+                lines += alert_lost_digest_items(args, host, red, digest_items, report)
+            try:
+                with (sd / "audit.log").open("a") as fh:
+                    fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
+            except OSError:
+                pass
+            raise
     if lines:
         with (sd / "audit.log").open("a") as fh:
             fh.write("".join(f"{now.isoformat()} {l} report={report}\n" for l in lines))
+
+
+def alert_lost_digest_items(args, host, red, items, report):
+    """Alert now the digest's secret items whose record was lost; returns audit.log lines."""
+    if not args.on_flag:
+        return []
+    try:
+        text = alert_message(red, host, items, "", Path(report).name, 0, _home(str(audit_dir() / "allow")))
+        guard("the alert", text)
+    except Exception:
+        text = (f"🔴 Claude audit ({host}): {len(items)} maybe-sent secret(s) could not be recorded for "
+                f"the digest.\nMore: ask any Claude session \"what did audit {Path(report).stem} find?\"")
+    failed = fire_alerts(args.on_flag, {"alert": text, "report": report, "verdict": "FLAGGED"})
+    return [f"ALERT-FAILED {p}" for p in failed] or [f"ALERT sent: {len(items)} digest item(s) whose record was lost"]
 
 
 def prune_reports(sd, now):
