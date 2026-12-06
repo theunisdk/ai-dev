@@ -120,8 +120,12 @@ For every `--commit`, `submit`, `promote`, `rollout`, `release`, `eas build` and
 4. Run it only after he answers yes to that question. Then check it:
    - `push-listing`, `push-images`, `push-screenshots`, `notes`: re-run validate-only and
      expect `No changes`.
-   - `version`, `submit`, `release`, `promote`, `rollout`: re-read with `status`. Their
-     validate-only form refuses once the change is in, so a refusal there is not a failure.
+   - `version`, `submit`, `release`, `promote`, `rollout`: run `status` and find the state the
+     command set: the version with that build attached; a review submission
+     `WAITING_FOR_REVIEW`; the release or phased-release state asked for; the versionCode on
+     the target track with the status and fraction asked for.
+   - A refusal or error, or a `status` that lacks that state, is `failed`. Never read a refusal
+     as proof the change went in.
 
 A yes covers one command, once. It does not carry to the next step, to the same step after
 its diff changed, or to the other store. Never ask for several actions in one question, and
