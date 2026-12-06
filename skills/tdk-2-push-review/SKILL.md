@@ -128,7 +128,8 @@ This rule covers only a bare `Review skipped` status, the `@coderabbitai ignore`
 This is the core. A **round** = one review from CodeRabbit, fully dispositioned,
 answered with at most one push. You get **two fix rounds** (a managed worker:
 plus one its PM grants, item 6); after that, no more fix commits — everything
-still open is dispositioned in place (rule 4b/4c) or brought to the user. The cap is what makes the loop converge: every push is
+still open is dispositioned in place (rule 4b/4c) or brought to the user. The
+cap is what makes the loop converge: every push is
 fresh review surface, so round N's hasty fixes become round N+1's findings.
 
 1. **Record the pushed commit:** `git rev-parse HEAD`.
