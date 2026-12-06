@@ -265,15 +265,17 @@ failed. If that worker has already spent its two `tdk-2` fix rounds (with no Cod
 send-backs), grant it one extra round yourself when all of these hold, and escalate otherwise:
 - the part of the head no review covers answers a review finding and adds no scope;
 - it is small and stays inside files and logic a review already covered;
-- it changes no contract;
-- the extra review covers only that delta, from the last SHA a review covered to the head, not a
-  full pass.
+- it changes no contract.
 
-The send-back says it is the granted extra round and names the delta as
-`<last reviewed SHA>..<head>`. The worker's side is Step 1b's cap in `tdk-2-push-review`. Its report
-passes only with a `pre-pr-review:` line naming that range through its new head. A review that
-didn't run, covers an older head, or started from another SHA is not a clean result: escalate it,
-as you do a Critical/High the extra round leaves open. One extra round per PR; never a fourth.
+Judge them from `git diff <last reviewed SHA>..<head>` yourself, and again on the final range before
+GO. `<last reviewed SHA>` is the SHA the worker's last `pre-pr-review:` line covers; with CodeRabbit,
+the newest head whose `CodeRabbit` status reads `Review completed`. The send-back says it is the
+granted extra round, names the delta as `<last reviewed SHA>..<head>`, and asks for a review of that
+delta only, not a full pass. The worker's side is `tdk-2-push-review` Step 1b, "A PM-granted extra
+round". Every gate above still applies to the new head, and its `pre-pr-review:` line must end
+`extra round <last reviewed SHA>..<new head>`. A review that didn't run, covers an older head, or
+covers less than that range is not a clean result: escalate it, don't send it back, as you do a
+Critical/High the extra round leaves open. One extra round per PR; never a fourth.
 
 Send `GO <n> <headRefOid>` — the full SHA you verified, so the merge refuses a head that moved. The
 worker merges, closes each issue the PR fully resolves, removes `<repo>/.claude/worktrees/<task>`
