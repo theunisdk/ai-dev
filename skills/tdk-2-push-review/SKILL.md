@@ -44,6 +44,8 @@ On `kit`, the pre-PR review **is** the kit's `/review`; it replaces the subagent
 
 **The cap, in both paths:** one full review pass, then at most one scoped re-review of the fix commits. After that, fix only Critical/High findings. Disposition every other finding: log it as an issue (labelled as Step 3's (b) says), or reject it with a written reason in the PR. Never start a third pass on your own. A Critical/High fix after the last pass gets only the scoped check that brings the review to HEAD (kit: item 3; otherwise one scoped subagent review of that fix). Any Critical/High still open after that goes to the user (a managed worker: its PM) as a decision, not another loop.
 
+**A PM-granted extra round** (managed worker only): when your PM's send-back says it is the granted extra round and names a delta `<sha>..<head>`, take one more round past the cap. If `<sha>` is not an ancestor of HEAD, or the delta is empty, report that to your PM and don't review. Otherwise fix what it sends, then review `<sha>..HEAD` only: in a kit repo, Step 1b item 3's path from `<sha>`; elsewhere, one scoped subagent review. Its findings follow the cap's after-the-last-pass rule. Report the line for the new head (kit: the one item 3 printed) with `; extra round <sha>..<new head>` appended, the range the round's reviews cover together. Never ask for this round or start it yourself; it is your last. When the PM grants it is `tdk-3-is-pm` Step 5.
+
 In a kit repo:
 
 1. `git fetch origin`, then `/review origin/main` — the PR's base (Step 2). Adjudicate exactly as `.review/adjudication.md` says — verify, classify, commit the fixes, its one scoped re-review if they are substantial, and `.review/verdict.md` last. ESCALATEs go to the user (a managed worker: its PM) before the push. Exit 2 means findings at `--fail-on`: adjudicate them like any others.
@@ -105,7 +107,7 @@ The `CodeRabbit:` line it prints decides the rest of this skill:
 
 There is no `@coderabbitai ignore` decision, and Step 3 doesn't run: no `wait`, no nudge, no fix rounds. Go from Step 2 to Step 4.
 
-The gate is the Step 1b review, held to the same cap, plus one scoped review of each PM send-back's fixes (below). No extra passes when CodeRabbit is absent. It must cover the head you report, with every finding dispositioned: fixed, logged as an issue (labelled as Step 3's (b) says), or rejected with a written reason. A `/review` verdict names its SHA in the `pre-pr-review:` line. After a subagent review, add the SHA it reviewed to your line, e.g. `pre-pr-review: subagent — no review kit in this repo; covers <sha>`. If your PM sends work back, review every fix commit before pushing: in a kit repo, Step 1b item 3's path for a verdict SHA that is an ancestor of HEAD; elsewhere, a scoped subagent review of the fixes. Then report the line for the new head. Each send-back counts as one of the two rounds; after the second, bring what remains to the PM rather than pushing again.
+The gate is the Step 1b review, held to the same cap, plus one scoped review of each PM send-back's fixes (below). No other passes stand in for CodeRabbit. It must cover the head you report, with every finding dispositioned: fixed, logged as an issue (labelled as Step 3's (b) says), or rejected with a written reason. A `/review` verdict names its SHA in the `pre-pr-review:` line. After a subagent review, add the SHA it reviewed to your line, e.g. `pre-pr-review: subagent — no review kit in this repo; covers <sha>`. If your PM sends work back, review every fix commit before pushing: in a kit repo, Step 1b item 3's path for a verdict SHA that is an ancestor of HEAD; elsewhere, a scoped subagent review of the fixes. Then report the line for the new head. Each send-back counts as one of the two rounds; after the second, bring what remains to the PM rather than pushing again, unless it grants the extra round (Step 1b, "A PM-granted extra round").
 
 ### Skipping CodeRabbit
 
@@ -124,9 +126,10 @@ This rule covers only a bare `Review skipped` status, the `@coderabbitai ignore`
 ## Step 3 — The CodeRabbit rounds (two, maximum)
 
 This is the core. A **round** = one review from CodeRabbit, fully dispositioned,
-answered with at most one push. You get **two fix rounds**; after that, no more
-fix commits — everything still open is dispositioned in place (rule 4b/4c) or
-brought to the user. The cap is what makes the loop converge: every push is
+answered with at most one push. You get **two fix rounds** (a managed worker:
+plus one its PM grants, item 6); after that, no more fix commits — everything
+still open is dispositioned in place (rule 4b/4c) or brought to the user. The
+cap is what makes the loop converge: every push is
 fresh review surface, so round N's hasty fixes become round N+1's findings.
 
 1. **Record the pushed commit:** `git rev-parse HEAD`.
@@ -199,7 +202,11 @@ fresh review surface, so round N's hasty fixes become round N+1's findings.
    remains via (b)/(c), and if anything is left that genuinely needs code
    changes, stop and bring it to the user with your read on it — a finding
    that survives two verified fix rounds needs a human decision, and grinding
-   further manufactures churn.
+   further manufactures churn. A managed worker whose PM grants the extra
+   round (Step 1b, "A PM-granted extra round") runs item 5 once more,
+   reviewing from the PM's `<sha>` whatever the batch size, then items 1–3 on
+   the new head. Anything left after that is dispositioned as above, with no
+   further push.
 
 **Don't thrash within a round either.** If one finding survives two fix
 attempts, escalate it to the user rather than iterating on it.
@@ -269,7 +276,7 @@ That line goes in the Step 5 summary too.
 
 Present a short summary: PR link, the Step 1b `pre-pr-review:` line, what CodeRabbit findings you fixed, what you logged as issues (with links), the issues the body references with `Refs`, each marked fully resolved (you close it right after the merge) or covered in part (it stays open; name what is left), what you rejected and why, CI status, the `ACTIONABLE: …` line verbatim from a fresh `coderabbit.py threads --pr <PR>` run just before the summary (it carries the head's state, and counts threads you resolved since the last `wait`), and the Step 4b lines verbatim. A skipped PR also names which part of the skip rule it falls under. A kit-repo PR that went on past a rate limit (head state `RATE LIMITED`) says so, and reports the line exit 7's check printed, which must name that head. With no CodeRabbit, the Step 2 `CodeRabbit: not installed (…)` line replaces the `ACTIONABLE` line, and the findings and dispositions are the Step 1b review's.
 
-**If you are a managed worker**, send that summary to your PM session with `SendMessage` and wait for its `GO <PR> <sha>`. Don't push after reporting unless the PM sends work back; then fix it within your remaining rounds and report the new head. On GO, merge as a command of its own — `-R` keeps gh off your local branch, which you remove below, and `--match-head-commit` refuses a head that moved:
+**If you are a managed worker**, send that summary to your PM session with `SendMessage` and wait for its `GO <PR> <sha>`. Don't push after reporting unless the PM sends work back; then fix it within your remaining rounds, or the extra round it grants (Step 1b, "A PM-granted extra round"), and report the new head. On GO, merge as a command of its own — `-R` keeps gh off your local branch, which you remove below, and `--match-head-commit` refuses a head that moved:
 ```bash
 gh pr merge <PR> -R <owner/repo> --squash --delete-branch --match-head-commit <sha>
 ```
