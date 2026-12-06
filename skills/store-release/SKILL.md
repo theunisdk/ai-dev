@@ -1,6 +1,6 @@
 ---
 name: store-release
-description: Use when asked to "deploy to store", "release to the App Store", "release to Play", "ship to the stores", "submit to the store" or "submit for review", or to push a store listing, release notes, What's New, screenshots or images, promote a build, or start, raise, halt or complete a staged or phased rollout, in an app repo with store/appstore/ or store/play/ metadata (the appstore and play CLIs).
+description: Use when asked to "deploy to store", "release to the App Store", "release to Play", "ship to the stores", "submit to the store" or "submit for review", or to push a store listing, release notes, What's New, screenshots or images, promote a build, or start, raise, halt or complete a staged or phased rollout, in any app repo (store/appstore/ and store/play/ metadata, the appstore and play CLIs).
 ---
 
 # Store release
@@ -23,7 +23,9 @@ one action, after he has seen its validate-only output.
 
 ## 1. Detect, and say what you found
 
-Run from the app repo root:
+Run from the app repo root. Doppler, which holds both CLIs' keys, is scoped by folder: the repo
+must sit under `~/dev/noldor/` or `~/dev/private/`. A `doppler exited N` error means the folder is
+out of scope, not a CLI bug; say so.
 
 ```bash
 ls store/appstore/appstore.config.json store/play/play.config.json
@@ -56,13 +58,16 @@ If neither store is in scope, stop and say why.
    (and `play/README.md`). Without a clone:
    `gh api repos/theunisdk/cli-tools/contents/appstore/README.md -H 'Accept: application/vnd.github.raw'`.
    `--help` is not a substitute: the README holds the rules that matter (what "No changes"
-   means, what an empty file clears, what each command refuses).
-2. The app repo's release process. Read `CLAUDE.md`, `AGENTS.md`, `README.md`, `eas.json` and
-   `.eas/workflows/`, then find the release docs, which often sit deep under `docs/`:
+   means, what an empty file clears, what each command refuses). If the clone's HEAD is behind
+   origin/main, the installed CLI may be older than the README: say so and offer to reinstall.
+2. The app repo's release process. Read `CLAUDE.md`, `AGENTS.md` and `README.md`, then find
+   the EAS config (often in a subfolder such as `apps/mobile/`) and the release docs (often deep
+   under `docs/`):
 
    ```bash
-   grep -rlE 'eas submit|TestFlight|App Store Connect|Play Console|internal track|phased|staged rollout' \
-     --include='*.md' . | grep -v node_modules
+   find . -path '*/node_modules' -prune -o \( -name eas.json -o -path '*/.eas/workflows/*' \) -print
+   grep -rlE --exclude-dir=node_modules --include='*.md' \
+     'eas submit|TestFlight|App Store Connect|Play Console|internal track|phased|staged rollout' .
    ```
 
    Read every hit that describes a release. Quote the file you follow when you plan.
@@ -92,8 +97,8 @@ For each step below: run it validate-only, show the output, then ask for that on
 build) → `push-listing` → edit `store/appstore/<locale>/release_notes.txt` → `notes` →
 `push-screenshots` → `submit` (release type, phased) → after approval, `release`.
 
-**Android (`play`):** `status` → write `store/play/<locale>/changelogs/<versionCode>.txt` (or
-`default.txt`) → `push-listing` → `push-images` → `promote --version-code <n>` (staged
+**Android (`play`):** `status` → write `store/play/<locale>/changelogs/<versionCode>.txt` (use
+`default.txt` only if the repo already has one) → `push-listing` → `push-images` → `promote --version-code <n>` (staged
 `--rollout`; it takes the notes from the changelog) → `rollout raise|halt|complete`. Use
 `notes` only to change the notes of a release already on a track.
 
@@ -108,11 +113,15 @@ release's text, draft new notes in the file and show them.
 
 For every `--commit`, `submit`, `promote`, `rollout`, `release`, `eas build` and `eas submit`:
 
-1. Run the validate-only form first (without `--commit`). Read its output (section 7).
+1. Run the validate-only form first (without `--commit`) and read its output (section 7).
+   `eas build` and `eas submit` have none: show the command only.
 2. Show Theunis the exact command you will run and the diff or plan it printed.
 3. Ask about that one command, and end your turn: "Run `appstore notes --commit`?"
-4. Run it only after he answers yes to that question. Then re-run validate-only or `status`
-   and show that the store now matches.
+4. Run it only after he answers yes to that question. Then check it:
+   - `push-listing`, `push-images`, `push-screenshots`, `notes`: re-run validate-only and
+     expect `No changes`.
+   - `version`, `submit`, `release`, `promote`, `rollout`: re-read with `status`. Their
+     validate-only form refuses once the change is in, so a refusal there is not a failure.
 
 A yes covers one command, once. It does not carry to the next step, to the same step after
 its diff changed, or to the other store. Never ask for several actions in one question, and
@@ -132,12 +141,19 @@ Capture stderr with stdout (`2>&1`) and the exit code: `play` prints its `MODE:`
   line. Report the first error line. A failed read is never "No changes".
 - Play `edits.validate: PARTIAL` means Play did not check the content; say so when you ask for
   the commit.
-- `appstore` notes that a live group or locale is "left alone" mean the repo does not manage it.
-  Say which ones.
+- Report every `note:` and `warning:` line. A `No changes` that comes with `left unchanged` or
+  `not managed` means the repo does not manage that part, not that it matches: say which.
+- **Dropped locales:** `play notes` prints `notes <lang>: removed` for every live locale without
+  a folder, and `promote` sends notes only for the repo's locales, silently. Before asking for
+  either, compare the locales live (`play status --full`, `note: live locale ... has no listing`)
+  with the repo's, and name any that would lose their notes.
 
 End with one line per store, one of:
 
 - `done, <what changed>` (only after a `--commit` and a re-read that matches);
+- `staged, waiting for Send for review in Play Console` (every Play commit when the config has
+  `changesNotSentForReview: true`; `play status` then shows the committed state, not what users
+  get, so never call these `done`);
 - `nothing to release, <the status or No changes line that shows it>`;
 - `waiting for your yes on <command>`;
 - `skipped, <reason from section 1>`;
@@ -148,7 +164,8 @@ End with one line per store, one of:
 - `pull` overwrites the metadata dir. If `git status --short store/` shows changes, or the
   files differ from the last pull, ask before any `pull`. Never re-pull over hand edits.
 - The App Review demo password never goes into a file, a commit or a message. It lives in the
-  key source that `demoPasswordKey` names.
+  key source that `demoPasswordKey` names. `push-listing` prints review notes unmasked
+  (cli-tools #10), and they can hold credentials: summarise that diff as "review notes changed".
 - Commit metadata edits (notes, listing) to the app repo only when Theunis asks, following that
   repo's branch and PR rules.
 
