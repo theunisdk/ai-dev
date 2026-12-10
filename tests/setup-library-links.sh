@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 # Runs setup.sh under a scratch HOME, with crontab, launchctl and claude stubbed, and
-# checks that it leaves skill links into the skills library alone and still links,
-# refreshes and protects everything else.
+# checks that it leaves skill links into the skills library (and the library's audit
+# schedule) alone and still links, refreshes and protects everything else.
 #
 #   tests/setup-library-links.sh
-set -euo pipefail
+set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-SCRATCH="$(mktemp -d)"
+SCRATCH="$(mktemp -d)" || exit 1
 trap 'rm -rf "$SCRATCH"' EXIT
 
-H="$SCRATCH/home"
+H="$SCRATCH/home dir"
 STUBS="$SCRATCH/stubs"
+REAL_SKILLS="$SCRATCH/real skills"
 LIB="$H/dev/private/skills/library"
 SK="$H/.claude/skills"
-mkdir -p "$STUBS" "$SK" "$LIB/agent-audit" "$LIB/tdk-1-start" "$H/elsewhere/tdk-2-push-review" \
-  "$H/dev/private/skills/library-old/tdk-3-is-pm" "$SK/humanize-writing"
-[ "$H" != "$HOME" ] || { echo "scratch HOME equals the real HOME" >&2; exit 1; }
+mkdir -p "$STUBS" "$SK/humanize-writing" "$H/dev/private" "$REAL_SKILLS/library/agent-audit" \
+  "$REAL_SKILLS/library/tdk-1-start" "$H/elsewhere/tdk-2-push-review" \
+  "$H/dev/private/skills-old/library/tdk-3-is-pm" || exit 1
+# ~/dev/private/skills is itself a link, as when the library lives on another disk.
+ln -s "$REAL_SKILLS" "$H/dev/private/skills"
+REAL_LIB="$(cd "$LIB" && pwd -P)"
 
 cat > "$STUBS/crontab" <<'EOF'
 #!/usr/bin/env bash
@@ -28,39 +32,52 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$STUBS/claude"
 chmod +x "$STUBS/crontab" "$STUBS/launchctl" "$STUBS/claude"
 
 ln -s "$LIB/agent-audit" "$SK/agent-audit"
-ln -s "$LIB/tdk-1-start/" "$SK/tdk-1-start"
+ln -s "$REAL_LIB/tdk-1-start/" "$SK/tdk-1-start"
 ln -s "$H/elsewhere/tdk-2-push-review" "$SK/tdk-2-push-review"
-ln -s "$H/dev/private/skills/library-old/tdk-3-is-pm" "$SK/tdk-3-is-pm"
+ln -s "$H/dev/private/skills-old/library/tdk-3-is-pm" "$SK/tdk-3-is-pm"
 touch "$SK/humanize-writing/local-edit" "$LIB/agent-audit/claude_session_audit.py"
 
-run() { env -i HOME="$H" PATH="$STUBS:/usr/bin:/bin" TERM=dumb bash "$REPO_DIR/setup.sh"; }
-
+PY_DIR="$(dirname "$(command -v python3 || echo /usr/bin/python3)")"
 fail=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
+run() {
+  rm -f "$H/crontab.out" "$H/Library/LaunchAgents/com.theunisdk.claude-audit.plist"
+  out="$(env -i HOME="$1" PATH="$STUBS:$PY_DIR:/usr/bin:/bin" TERM=dumb bash "$REPO_DIR/setup.sh" 2>&1)"
+  local rc=$?
+  echo "--- run with HOME=$1"; printf '%s\n' "$out" | sed 's/^/    /'
+  check "setup.sh exits 0" '[ "$rc" -eq 0 ]'
+}
+schedule_installed() {
+  if [ "$(uname)" = "Darwin" ]; then [ -f "$H/Library/LaunchAgents/com.theunisdk.claude-audit.plist" ]
+  else grep -q "# claude-session-audit" "$H/crontab.out" 2>/dev/null; fi
+}
 
-for pass in 1 2; do
-  out="$(run 2>&1)"
-  echo "--- run $pass"; printf '%s\n' "$out" | sed 's/^/    /'
+# A trailing slash on HOME must not hide the library links.
+for home in "$H/" "$H"; do
+  run "$home"
   check "agent-audit library link untouched" '[ "$(readlink "$SK/agent-audit")" = "$LIB/agent-audit" ]'
-  check "tdk-1-start library link untouched" '[ "$(readlink "$SK/tdk-1-start")" = "$LIB/tdk-1-start/" ]'
+  check "tdk-1-start link by physical path untouched" '[ "$(readlink "$SK/tdk-1-start")" = "$REAL_LIB/tdk-1-start/" ]'
   check "library links reported as managed" \
-    '[ "$(printf "%s\n" "$out" | grep -c "managed by the skills library, left alone")" -eq 2 ]'
+    '[ "$(printf "%s\n" "$out" | grep -c ": managed by the skills library, left alone")" -eq 2 ]'
   check "summary counts managed links" \
     'printf "%s\n" "$out" | grep -q "^skills: .*, 2 managed by the skills library$"'
+  check "library audit schedule left alone" \
+    '! schedule_installed && printf "%s\n" "$out" | grep -q "audit schedule: agent-audit is managed by the skills library"'
   check "link elsewhere refreshed into the repo" \
     '[ "$(readlink "$SK/tdk-2-push-review")" = "$REPO_DIR/skills/tdk-2-push-review" ]'
-  check "library-old lookalike refreshed into the repo" \
+  check "lookalike library path refreshed into the repo" \
     '[ "$(readlink "$SK/tdk-3-is-pm")" = "$REPO_DIR/skills/tdk-3-is-pm" ]'
   check "real directory kept and reported" \
     '[ ! -L "$SK/humanize-writing" ] && [ -f "$SK/humanize-writing/local-edit" ] && printf "%s\n" "$out" | grep -q "humanize-writing: real directory"'
   check "missing skill linked" '[ "$(readlink "$SK/store-release")" = "$REPO_DIR/skills/store-release" ]'
-  check "audit schedule went to the crontab stub" 'grep -q "# claude-session-audit" "$H/crontab.out"'
 done
 
-# Without any library link, the summary line is the one setup.sh printed before the guard.
+# Without any library link, setup.sh behaves as it did before the guard.
 rm "$SK/agent-audit" "$SK/tdk-1-start"
-out="$(run 2>&1)"
+run "$H"
 check "no managed count without library links" \
   'printf "%s\n" "$out" | grep -qx "skills: 2 linked, [0-9]* refreshed, 1 conflict(s)"'
+check "agent-audit linked into the repo" '[ "$(readlink "$SK/agent-audit")" = "$REPO_DIR/skills/agent-audit" ]'
+check "audit schedule installed from the repo" schedule_installed
 
 exit "$fail"

@@ -4,7 +4,7 @@
 # in mods/ from this checkout's marketplace (.claude-plugin/marketplace.json). Claude
 # Code reads those mods in place from the checkout, so a pull updates them.
 # Idempotent — run it after every pull that adds a skill or mod; existing correct
-# links are just refreshed.
+# links are just refreshed, and links into the skills library are left alone.
 #
 #   git clone git@github.com:theunisdk/ai-dev.git && cd ai-dev && ./setup.sh
 set -uo pipefail
@@ -13,6 +13,15 @@ REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEST_ROOT="$HOME/.claude/skills"
 mkdir -p "$DEST_ROOT"
 
+LIB_ROOT="${HOME%/}/dev/private/skills/library"
+LIB_REAL="$(cd "$LIB_ROOT" 2>/dev/null && pwd -P)"
+
+in_library() {
+  local target
+  target="$(readlink "$1")" || return 1
+  [[ "$target" == "$LIB_ROOT"/* ]] || { [ -n "$LIB_REAL" ] && [[ "$target" == "$LIB_REAL"/* ]]; }
+}
+
 linked=0; kept=0; conflicts=0; managed=0
 
 link() {
@@ -20,7 +29,7 @@ link() {
   name="$(basename "$src")"
   dest="$DEST_ROOT/$name"
 
-  if [ -L "$dest" ] && [[ "$(readlink "$dest")" == "$HOME"/dev/private/skills/library/* ]]; then
+  if [ -L "$dest" ] && in_library "$dest"; then
     echo "  = $name: managed by the skills library, left alone"
     managed=$((managed + 1))
   elif [ -L "$dest" ]; then
@@ -46,7 +55,11 @@ done
 echo "skills: $linked linked, $kept refreshed, $conflicts conflict(s)$([ "$managed" -eq 0 ] || echo ", $managed managed by the skills library")"
 
 # The agent-audit skill's hourly review; it runs through the claude CLI's own login.
-"$REPO_DIR/skills/agent-audit/install-schedule.sh" || true
+if [ -L "$DEST_ROOT/agent-audit" ] && in_library "$DEST_ROOT/agent-audit"; then
+  echo "  = audit schedule: agent-audit is managed by the skills library, left alone"
+else
+  "$REPO_DIR/skills/agent-audit/install-schedule.sh" || true
+fi
 
 if command -v claude >/dev/null 2>&1; then
   for src in "$REPO_DIR"/mods/*/; do

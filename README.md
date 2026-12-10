@@ -21,7 +21,8 @@ Ready-to-use prompts for common AI-assisted development tasks:
 
 Claude Code skills, authored here and symlinked into `~/.claude/skills/`. The owner also
 keeps these skills in a private skills library, so this copy may lag behind it; `./setup.sh`
-leaves alone any `~/.claude/skills/` link that already points into that library.
+leaves alone any `~/.claude/skills/` link that already points into that library's
+checkout at `~/dev/private/skills/library/`.
 
 Highlights:
 
