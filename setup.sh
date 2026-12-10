@@ -1,33 +1,52 @@
 #!/usr/bin/env bash
-# Machine setup for this toolkit: install every mod in mods/ from this checkout's
-# marketplace (.claude-plugin/marketplace.json). Claude Code reads those mods in place
-# from the checkout, so a pull updates them. Idempotent — run it after every pull that
-# adds a mod.
-#
-# Skills come from the skills library (tdk-za/skills); its skills-sync links them into
-# ~/.claude/skills.
+# Machine setup for this toolkit: symlink every skill in skills/ into ~/.claude/skills
+# so Claude Code discovers them, schedule the hourly agent audit, and install every mod
+# in mods/ from this checkout's marketplace (.claude-plugin/marketplace.json). Claude
+# Code reads those mods in place from the checkout, so a pull updates them.
+# Idempotent — run it after every pull that adds a skill or mod; existing correct
+# links are just refreshed.
 #
 #   git clone git@github.com:theunisdk/ai-dev.git && cd ai-dev && ./setup.sh
 set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEST_ROOT="$HOME/.claude/skills"
+mkdir -p "$DEST_ROOT"
 
-# Links an older setup.sh made into ai-dev/skills now point at nothing. skills-sync
-# takes over each one whose skill is listed for this machine.
-old_links=0
-if [ -d "$DEST_ROOT" ] && [ ! -r "$DEST_ROOT" ]; then
-  echo "  ! cannot read $DEST_ROOT — could not check for old skill links"
-fi
-for dest in "$DEST_ROOT"/*; do
-  [ -L "$dest" ] || continue
-  case "$(readlink "$dest")" in
-    "$REPO_DIR"/skills/* | "$HOME"/dev/private/ai-dev/skills/*)
-      echo "  ! $(basename "$dest"): old link into ai-dev/skills — run skills-sync (tdk-za/skills) to take it over"
-      old_links=$((old_links + 1)) ;;
-  esac
+linked=0; kept=0; conflicts=0; managed=0
+
+link() {
+  local src="$1" name dest
+  name="$(basename "$src")"
+  dest="$DEST_ROOT/$name"
+
+  if [ -L "$dest" ] && [[ "$(readlink "$dest")" == "$HOME"/dev/private/skills/library/* ]]; then
+    echo "  = $name: managed by the skills library, left alone"
+    managed=$((managed + 1))
+  elif [ -L "$dest" ]; then
+    ln -sfn "${src%/}" "$dest"
+    kept=$((kept + 1))
+  elif [ -e "$dest" ]; then
+    # A real directory here means a local copy that may have diverged from the
+    # repo — exactly the drift this script exists to prevent. Never clobber it.
+    echo "  ! $name: real directory at $dest — compare with 'diff -r', then"
+    echo "      rm -rf '$dest' and re-run to adopt the repo copy"
+    conflicts=$((conflicts + 1))
+  else
+    ln -sn "${src%/}" "$dest"
+    echo "  + linked $name"
+    linked=$((linked + 1))
+  fi
+}
+
+for src in "$REPO_DIR"/skills/*/; do
+  [ -f "$src/SKILL.md" ] && link "$src"
 done
-echo "old ai-dev skill links: $old_links"
+
+echo "skills: $linked linked, $kept refreshed, $conflicts conflict(s)$([ "$managed" -eq 0 ] || echo ", $managed managed by the skills library")"
+
+# The agent-audit skill's hourly review; it runs through the claude CLI's own login.
+"$REPO_DIR/skills/agent-audit/install-schedule.sh" || true
 
 if command -v claude >/dev/null 2>&1; then
   for src in "$REPO_DIR"/mods/*/; do
