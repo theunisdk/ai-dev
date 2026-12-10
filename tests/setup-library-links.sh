@@ -36,7 +36,7 @@ ln -s "$LIB/agent-audit" "$SK/agent-audit" &&
   ln -s "$REAL_LIB/tdk-1-start/" "$SK/tdk-1-start" &&
   ln -s "$H/elsewhere/tdk-2-push-review" "$SK/tdk-2-push-review" &&
   ln -s "$LIB-old/tdk-3-is-pm" "$SK/tdk-3-is-pm" &&
-  touch "$SK/humanize-writing/local-edit" || exit 1
+  touch "$SK/humanize-writing/local-edit" "$LIB/agent-audit/claude_session_audit.py" || exit 1
 
 PY_DIR="$(dirname "$(python3 -c 'import sys; print(sys.executable)' 2>/dev/null || echo /usr/bin/python3)")"
 fail=0
