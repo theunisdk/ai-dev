@@ -4,8 +4,8 @@
 # from the checkout, so a pull updates them. Idempotent — run it after every pull that
 # adds a mod.
 #
-# Skills no longer live here: they are in the skills library (tdk-za/skills), and its
-# skills-sync links them into ~/.claude/skills.
+# Skills come from the skills library (tdk-za/skills); its skills-sync links them into
+# ~/.claude/skills.
 #
 #   git clone git@github.com:theunisdk/ai-dev.git && cd ai-dev && ./setup.sh
 set -uo pipefail
@@ -13,15 +13,21 @@ set -uo pipefail
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEST_ROOT="$HOME/.claude/skills"
 
-# Links an older setup.sh made into this repo's skills/ now point at nothing.
-# skills-sync takes over each one whose skill is listed for this machine.
+# Links an older setup.sh made into ai-dev/skills now point at nothing. skills-sync
+# takes over each one whose skill is listed for this machine.
+old_links=0
+if [ -d "$DEST_ROOT" ] && [ ! -r "$DEST_ROOT" ]; then
+  echo "  ! cannot read $DEST_ROOT — could not check for old skill links"
+fi
 for dest in "$DEST_ROOT"/*; do
   [ -L "$dest" ] || continue
   case "$(readlink "$dest")" in
-    "$REPO_DIR"/skills/*)
-      echo "  ! $(basename "$dest"): old link into ai-dev/skills — run skills-sync (tdk-za/skills) to take it over" ;;
+    "$REPO_DIR"/skills/* | "$HOME"/dev/private/ai-dev/skills/*)
+      echo "  ! $(basename "$dest"): old link into ai-dev/skills — run skills-sync (tdk-za/skills) to take it over"
+      old_links=$((old_links + 1)) ;;
   esac
 done
+echo "old ai-dev skill links: $old_links"
 
 if command -v claude >/dev/null 2>&1; then
   for src in "$REPO_DIR"/mods/*/; do
