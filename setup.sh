@@ -56,7 +56,8 @@ echo "skills: $linked linked, $kept refreshed, $conflicts conflict(s)$([ "$manag
 
 # The agent-audit skill's hourly review; it runs through the claude CLI's own login.
 if [ -L "$DEST_ROOT/agent-audit" ] && in_library "$DEST_ROOT/agent-audit"; then
-  echo "  = audit schedule: agent-audit is managed by the skills library, left alone"
+  echo "  = audit schedule: from the skills library's agent-audit"
+  "$DEST_ROOT/agent-audit/install-schedule.sh" || true
 else
   "$REPO_DIR/skills/agent-audit/install-schedule.sh" || true
 fi
